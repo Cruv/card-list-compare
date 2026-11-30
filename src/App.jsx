@@ -31,10 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.70.0';
+const APP_VERSION = '2.71.0';
 const WHATS_NEW = [
-  'Sync Archidekt card changes automatically and keep your saved printings',
-  'Restore an older deck list as the latest version',
+  'See which cards went in and out in a saved print batch',
+  'Copy the swaps for Discord, including extra prints and cards to supply',
 ];
 
 function getResetToken() {

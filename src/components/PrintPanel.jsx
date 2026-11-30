@@ -4,6 +4,7 @@ import { previewPrintPlan, savePrintArtToDeck, createPrintJob, getPrintJobs, get
 import DeckInput from './DeckInput';
 import PrintPaperProof from './PrintPaperProof';
 import PrintArtPicker from './PrintArtPicker';
+import PrintBatchSwaps from './PrintBatchSwaps';
 import PrintFoilProfileSelect from './PrintFoilProfileSelect';
 import PrintRegenerationDialog from './PrintRegenerationDialog';
 import PrintListReview from './PrintListReview';
@@ -655,6 +656,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
         <PrintQueue key={job.id} deckId={deckId} printJobId={job.id} />
         <button className="btn btn-secondary btn-sm" type="button" onClick={() => setRecordingJobId(null)}>Close proxy confirmation</button>
       </section>}
+      {job.manifestSha256 && (job.comparison || (job.source && job.target)) && <PrintBatchSwaps job={job} />}
       <details className="print-batch-details"><summary>Batch details and options</summary>
         <p className="print-panel-meta">{new Date(job.createdAt).toLocaleString()} · {job.mode === 'adhoc' ? job.comparison?.mode === 'changes' ? 'Compared lists · changes' : 'Independent print list' : job.mode === 'changes' ? `Snapshots #${job.source?.id} → #${job.target?.id}` : `Snapshot #${job.target?.id}`} · {job.artSource === 'saved-mpc' ? job.printingOverrideCount ? 'MPC + selected Scryfall art' : 'Saved MPC artwork' : 'Scryfall artwork'}{job.printingOverrideCount ? ` · ${job.printingOverrideCount} art selections` : ''}</p>
         {canConfirm && <ProxyConfirmationStatus items={confirmationItems.filter(item => item.printJobId === job.id)} />}

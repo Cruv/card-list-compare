@@ -55,6 +55,12 @@ batch statuses across both sources: saved PDFs, jobs waiting in CLC, passes at E
 completed, failed or canceled records. Administrators see every user's summaries; other
 signed-in users see their own. Downloads and private deck links remain owner-only.
 
+For a saved comparison, choose **View batch → Card swaps**. The list uses the
+before and after texts captured with that batch, including the sideboard when selected.
+It counts copies by card name and shows extra batch copies and incoming cards to supply
+separately. Owners can copy the list for Discord, one message at a time for longer lists.
+The saved comparison remains available after the PDFs expire.
+
 Review shows the selected whole-list/changes mode and source counts, then the copies
 removed by the baseline, basic-land exclusion and manual selection. A card entry can have
 multiple physical copies; view filters never remove copies from the order. The supplied

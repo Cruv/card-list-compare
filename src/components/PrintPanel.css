@@ -98,6 +98,14 @@
 .print-batch-status--failed { color: var(--text-destructive); border-color: var(--border-destructive); }
 .print-batch-details { border-top: 1px solid var(--border-color); padding-top: var(--space-sm); }
 .print-batch-details .print-panel-confirmation { margin: var(--space-sm) 0; }
+.print-swap-copy { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-bottom: var(--space-md); }
+.print-swap-copy p { flex-basis: 100%; margin: 0; }
+.print-swap-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); }
+.print-swap-lists section { min-width: 0; }
+.print-swap-lists h5 { font-size: var(--fs-sm); margin: 0 0 var(--space-xs); }
+.print-swap-lists ul { list-style: none; margin: 0; padding: 0; }
+.print-swap-lists li { padding: 3px 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.print-swap-quantity { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 
 .print-regeneration-dialog.confirm-modal { width: min(560px, calc(100% - 32px)); }
 .print-regeneration-dialog p { color: var(--text-secondary); font-size: var(--fs-sm); line-height: 1.5; }
@@ -122,6 +130,7 @@
 @media (max-width: 900px) { .print-review-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 800px) { .print-review-footer { bottom: calc(78px + env(safe-area-inset-bottom)); } }
 @media (max-width: 560px) {
+  .print-swap-lists { grid-template-columns: 1fr; }
   .print-list-header { gap: 12px; }
   .print-studio-mark { width: 52px; height: 56px; border-radius: 14px; }
   .print-studio-mark svg { width: 25px; }
