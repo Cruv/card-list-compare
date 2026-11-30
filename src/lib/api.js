@@ -538,16 +538,18 @@ export const cancelStandalonePrintJob = jobId =>
 export const expireStandalonePrintArtifacts = jobId =>
   apiFetch(`/print-lists/jobs/${jobId}/artifacts`, { method: 'DELETE' });
 
-const alternatePrintLayoutPath = (deckId, jobId) => {
+const printJobPath = (deckId, jobId) => {
   const jobs = deckId == null ? '/print-lists/jobs' : `/decks/${deckId}/print-jobs`;
-  return `${jobs}/${encodeURIComponent(jobId)}/alternate-layout`;
+  return `${jobs}/${encodeURIComponent(jobId)}`;
 };
+export const getPrintJobManifest = (deckId, jobId, signal) =>
+  apiFetch(`${printJobPath(deckId, jobId)}/manifest`, { signal });
 export const previewAlternatePrintLayout = (deckId, jobId, options, signal, sessionToken) =>
-  apiFetch(`${alternatePrintLayoutPath(deckId, jobId)}/preview`, {
+  apiFetch(`${printJobPath(deckId, jobId)}/alternate-layout/preview`, {
     method: 'POST', body: JSON.stringify(options), signal, sessionToken, timeout: 90_000,
   });
 export const createAlternatePrintLayout = (deckId, jobId, options, signal, sessionToken) =>
-  apiFetch(alternatePrintLayoutPath(deckId, jobId), {
+  apiFetch(`${printJobPath(deckId, jobId)}/alternate-layout`, {
     method: 'POST', body: JSON.stringify(options), signal, sessionToken, timeout: 90_000,
   });
 
