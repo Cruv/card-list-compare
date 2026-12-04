@@ -539,7 +539,7 @@ async function checkPriceAlerts() {
 
   for (const deck of decks) {
     const snap = latestSnapshot(deck.id);
-    if (!snap?.deck_text) continue;
+    if (!snap) continue;
 
     try {
       const priceResult = await computeDeckPrices(deck.id, snap);

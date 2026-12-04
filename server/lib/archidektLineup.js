@@ -1,5 +1,6 @@
 import { cardIdentityKey, normalizeCardName } from '../../src/lib/cardIdentity.js';
 import { inspectDeckImport } from '../../src/lib/parser.js';
+import { matchesPrintedCard } from '../../src/lib/printingMetadata.js';
 import { formatDeckCardLine } from './deckToText.js';
 
 export function archidektLineupKey(text) {
@@ -11,71 +12,57 @@ export function archidektLineupKey(text) {
   return JSON.stringify([...counts].sort(([a], [b]) => a.localeCompare(b)));
 }
 
-function printingKey(row) {
-  return cardIdentityKey({ ...row, displayName: normalizeCardName(row.displayName) });
+function copySlots(text) {
+  return inspectDeckImport(text).accepted.map(row => {
+    const name = normalizeCardName(row.displayName);
+    return { row, name, printing: cardIdentityKey({ ...row, displayName: name }), remaining: row.quantity, matches: [] };
+  });
+}
+
+// Reserve exact continuing printings for all rows before distributing remaining
+// copies by name. Within each pass, keep copies in their board ahead of moves.
+function matchCopies(requests, available) {
+  const byName = new Map();
+  for (const copy of available) {
+    if (!byName.has(copy.name)) byName.set(copy.name, []);
+    byName.get(copy.name).push(copy);
+  }
+  for (const exact of [true, false]) {
+    for (const sameBoard of [true, false]) {
+      for (const request of requests) {
+        if (!request.remaining) continue;
+        for (const copy of byName.get(request.name) ?? []) {
+          if (!copy.remaining || (exact && copy.printing !== request.printing) ||
+              (sameBoard && copy.row.section !== request.row.section)) continue;
+          const quantity = Math.min(request.remaining, copy.remaining);
+          request.matches.push({ saved: copy.saved, quantity });
+          copy.remaining -= quantity;
+          request.remaining -= quantity;
+          if (!request.remaining) break;
+        }
+      }
+    }
+  }
 }
 
 export function keepArchidektLocalPrintings(currentText, sourceText, previousSourceText) {
-  const localByName = new Map();
-  for (const row of inspectDeckImport(currentText).accepted) {
-    const name = normalizeCardName(row.displayName);
-    if (!localByName.has(name)) localByName.set(name, []);
-    localByName.get(name).push({ ...row, printing: printingKey(row) });
-  }
+  const local = copySlots(currentText).map(copy => ({ ...copy, saved: copy.row }));
+  const previous = copySlots(previousSourceText ?? '');
+  const incoming = copySlots(sourceText);
 
-  const previousCopies = new Map();
-  for (const row of inspectDeckImport(previousSourceText ?? '').accepted) {
-    const printing = printingKey(row);
-    if (!previousCopies.has(printing)) previousCopies.set(printing, new Map());
-    const copies = previousCopies.get(printing);
-    copies.set(row.section, (copies.get(row.section) ?? 0) + row.quantity);
-  }
-
-  const incoming = inspectDeckImport(sourceText).accepted.map(row => {
-    const printing = printingKey(row);
-    const local = localByName.get(normalizeCardName(row.displayName)) ?? [];
-    const before = { quantity: 0, local, printing, section: row.section, kept: [] };
-    const extra = { ...before, quantity: row.quantity, kept: [] };
-    return { row, before, extra, previous: previousCopies.get(printing) };
-  });
-
-  // Match continuing source copies in their original section first, then match
-  // moves. This reserves the incoming printing of any identifiable extra copy.
-  for (const sameSection of [true, false]) {
-    for (const { before, extra, previous } of incoming) {
-      if (!previous || !extra.quantity) continue;
-      for (const [section, available] of previous) {
-        if (!extra.quantity) break;
-        if (sameSection && section !== before.section) continue;
-        const continuing = Math.min(available, extra.quantity);
-        previous.set(section, available - continuing);
-        before.quantity += continuing;
-        extra.quantity -= continuing;
-      }
+  // First attach the user's artwork to the old provider copies, including the
+  // ones the provider removed. Then carry each surviving copy to its new board.
+  matchCopies(previous, local);
+  const previousCopies = [];
+  for (const copy of previous) {
+    for (const { saved, quantity } of copy.matches) {
+      previousCopies.push({ ...copy, saved, remaining: quantity });
     }
+    if (copy.remaining) previousCopies.push({ ...copy, saved: null });
   }
-
-  function allocate(slots, sameSection, samePrinting) {
-    for (const slot of slots) {
-      for (const local of slot.local) {
-        if (!slot.quantity) break;
-        if (!local.quantity || (sameSection && local.section !== slot.section) ||
-            (samePrinting && local.printing !== slot.printing)) continue;
-        const quantity = Math.min(slot.quantity, local.quantity);
-        slot.kept.push({ ...local, quantity });
-        local.quantity -= quantity;
-        slot.quantity -= quantity;
-      }
-    }
-  }
-
-  for (const group of ['before', 'extra']) {
-    const slots = incoming.map(entry => entry[group]).filter(slot => slot.quantity);
-    for (const sameSection of [true, false]) {
-      allocate(slots, sameSection, true);
-      allocate(slots, sameSection, false);
-    }
-  }
+  matchCopies(incoming, previousCopies);
+  // Also handle local additions and legacy decks without a provider baseline.
+  matchCopies(incoming, local);
 
   const sections = { commander: new Map(), main: new Map(), sideboard: new Map() };
   function addCopy(row, printing, quantity) {
@@ -87,14 +74,17 @@ export function keepArchidektLocalPrintings(currentText, sourceText, previousSou
     if (existing) existing.quantity += quantity;
     else section.set(key, card);
   }
-  for (const { row, before, extra } of incoming) {
-    for (const local of [...before.kept, ...extra.kept]) {
-      addCopy(row, local, local.quantity);
-    }
-    addCopy(row, row, before.quantity + extra.quantity);
+  for (const { row, matches, remaining } of incoming) {
+    for (const { saved, quantity } of matches) addCopy(row, saved ?? row, quantity);
+    addCopy(row, row, remaining);
   }
-  const lines = section => [...section.values()].map(card =>
-    formatDeckCardLine(card.quantity, card.displayName, card.setCode, card.collectorNumber, card.isFoil));
+  const lines = section => [...section.values()].map(card => {
+    const line = formatDeckCardLine(card.quantity, card.displayName, card.setCode, card.collectorNumber, card.isFoil);
+    if (!matchesPrintedCard(line, card)) {
+      throw new Error(`Check the saved name, set and collector number for ${card.displayName} before refreshing. The current version was preserved.`);
+    }
+    return line;
+  });
   return [
     ...(sections.commander.size ? ['Commander', ...lines(sections.commander), ''] : []),
     ...lines(sections.main),

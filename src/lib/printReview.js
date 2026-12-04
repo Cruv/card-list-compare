@@ -154,6 +154,8 @@ const validSelectionKey = key => typeof key === 'string' && key.length > 0 && ke
 const validScryfallId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 
 function validTokenBacks(item) {
+  if (item.frontOnlyQuantity !== undefined && (item.tokenSides !== 'both' || !Number.isSafeInteger(item.frontOnlyQuantity)
+    || item.frontOnlyQuantity < 1 || item.frontOnlyQuantity > 250)) return false;
   if (item.tokenBacks === undefined) return true;
   return !!item.tokenSides && Array.isArray(item.tokenBacks) && item.tokenBacks.length > 0 && item.tokenBacks.length <= 250
     && item.tokenBacks.every(back => back && validSelectionKey(back.selectionKey) && validScryfallId(back.scryfallId)

@@ -1,5 +1,14 @@
 # Current work checkpoint
 
+## December 4 print and account audit
+
+- v2.74.1 starts at `6bd0d4f`. Token limits count physical cards after pairing. Adding a copy preserves each existing copy's chosen back, including native double-faced artwork. PDF generation verifies every resolved face against its frozen artwork hash.
+- Account changes revoke the previous session even within the same second. Registration consumes an invitation in the account-creation transaction. Account deletion and batch expiry commit their database changes before removing PDF files. Failed writes preserve the saved files and receipts. Cleanup can resume after a restart.
+- Archidekt updates carry exact printings and finishes across board moves. Text enrichment retains annotations and line endings. CSV export reports incomplete printing information, and an empty saved deck has a recorded price of zero.
+- Alert history and admin views discard outdated reads. Failed requests show a retry action, and a successful dashboard section remains usable if the other fails.
+- Export keeps keyboard focus while a share link is being created. When the link arrives it selects the address if the user is still on the button. Closing Export during the request leaves the user's new focus in place.
+- Disposable verification covered 1,694 JavaScript tests, 290 portable companion tests, 32 PDF worker tests, synthetic paired PDFs and real HTTP exchanges with ManaSync at `f6d42414`. The bridge run used a disposable copy of the peer fixture updated for current ownership, receipt and cache rules. Real printer and die alignment still require a physical proof.
+
 ## Multi-use token pairs
 
 - v2.74.0 starts at `bc97380`. The token picker pairs different exact token printings on one card and lets the user swap sides or choose a different back. The review counts physical copies, shows the actual front and back and preserves native double-sided artwork by default.

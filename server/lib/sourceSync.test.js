@@ -131,6 +131,7 @@ it.each(['source', 'merge'])('atomically applies %s once and replays the origina
   expect(applied.currentText).toBe(action === 'merge' ? exact : changedText);
   expect(applied.status).toBe(action === 'merge' ? 'local_changes' : 'synced');
   expect(applied.currentSnapshotId).toBe(applied.resultSnapshotId);
+  expect(snapshots.latestSnapshot(1).nickname).toBe(action === 'source' ? 'Reviewed DeckCheck source' : 'Reviewed source merge');
   expect(count()).toBe(3);
   addSnapshot('1 Newer Manual Card');
   vi.resetModules(); db = await import('../db.js'); await db.initDb(); source = await import('./sourceSync.js');
@@ -283,6 +284,45 @@ it('moves the saved printing with a retained copy when Archidekt adds another co
   });
 });
 
+it('carries the saved copy from its original board when the destination printing was removed', async () => {
+  observe(`${baseText}\n\nSideboard\n1 Sol Ring (LTC) [284]`);
+  const local = '1 Sol Ring (LCC) [313] *F*\n\nSideboard\n1 Sol Ring (LTC) [284]';
+  const oldId = addSnapshot(local);
+  const incoming = upstream(1, { categories: ['Sideboard'] });
+  incoming.cards.push({ quantity: 1, card: { name: 'Island', edition: { editioncode: 'DMU' }, collectorNumber: '265' } });
+  fetchDeck.mockResolvedValue(incoming);
+  expect(await source.refreshArchidektDeck(1, 1)).toMatchObject({
+    changed: true, deckText: '1 Island (DMU) [265]\n\nSideboard\n1 Sol Ring (LCC) [313] *F*',
+  });
+  expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [oldId]).deck_text).toBe(local);
+});
+
+it('does not substitute an explicitly removed printing for the retained custom copy on the same board', () => {
+  observe(`${baseText}\n1 Sol Ring (LTC) [284]`);
+  addSnapshot('1 Sol Ring (LTC) [284]\n1 Sol Ring (LCC) [313] *F*');
+  expect(observe(baseText)).toMatchObject({ changed: true, deckText: '1 Sol Ring (LCC) [313] *F*' });
+});
+
+it.each([['', '263'], ['C21', 'A/B']])('preserves the owner snapshot when a CSV printing cannot round-trip to text (%s %s)', (set, collector) => {
+  observe(baseText);
+  const csv = `Name,Quantity,Set,Collector Number,Finish\nSol Ring,1,${set},${collector},foil`;
+  addSnapshot(csv);
+  const before = state();
+  expect(() => observe(localText)).toThrow(/Sol Ring/);
+  expect(state()).toEqual(before);
+  expect(count()).toBe(2);
+});
+
+it('preserves supported promo characters when refreshing Archidekt printings', async () => {
+  const numbers = ['17★', '48†', '48‡'];
+  fetchDeck.mockResolvedValue({ cards: numbers.map(collectorNumber => ({
+    quantity: 1, card: { name: 'Island', edition: { editioncode: 'SLD' }, collectorNumber },
+  })) });
+  expect(await source.refreshArchidektDeck(1, 1)).toMatchObject({
+    changed: true, deckText: numbers.map(number => `1 Island (SLD) [${number}]`).join('\n'),
+  });
+});
+
 it.each([
   [1, false, localText],
   [2, true, changedText],
@@ -320,6 +360,7 @@ it('rejects incomplete upstream responses, permits a genuine empty deck and keep
   const before = state();
   for (const data of [{ name: 'Missing cards' }, { cards: [{}] }, { cards: [{ quantity: 0, card: { name: 'Sol Ring' } }] },
     upstream(1, { card: { name: 'Real\n2 Invented' } }),
+    upstream(1, { card: { name: 'Custom Card (SLD)' } }),
     upstream(1, { card: { name: 'Real', edition: { editioncode: 'CMM\n2 Invented' } } }),
     upstream(1, { card: { name: 'Real', edition: { editioncode: 'CMM' }, collectorNumber: '396\n2 Invented' } }),
   ]) {

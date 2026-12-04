@@ -24,6 +24,7 @@ export default function PrintPlanArtwork({ plan, onRemove, excludedCards = [], d
       const card = rows[index], ownership = ownershipRows?.[index]?.ownership;
       const excluded = card.baseQuantity > 0 && excludedCards.includes(card.selectionKey);
       const overridden = printingOverrides.find(item => item.selectionKey === card.selectionKey);
+      const splitCopies = overridden?.tokenBacks || overridden?.frontOnlyQuantity;
       const staged = pendingArt.find(item => item.selectionKey === card.selectionKey);
       return <li className={`print-review-card${excluded ? ' print-review-card--removed' : ''}`} key={`${index}:${card.selectionKey || card.displayName}`}>
         <div className="print-review-faces">{(card.faces || []).map(face => <ArtworkFace key={`${face.face}:${face.identifier || face.status}`} cardName={card.displayName} face={face} />)}</div>
@@ -35,9 +36,9 @@ export default function PrintPlanArtwork({ plan, onRemove, excludedCards = [], d
           {!!card.errors?.length && <p className="print-panel-error" role="alert">{card.errors.join('\n')}</p>}
         </div>
         <div className="print-review-row-actions"><strong className="print-copy-count">{card.quantity}×</strong>
-          {onPickArt && !overridden?.tokenBacks && <button type="button" className="btn btn-secondary btn-sm" disabled={disabled || excluded} onClick={event => { event.currentTarget.focus(); onPickArt(card); }} aria-label={`Pick art for ${card.displayName}`}>Pick art</button>}
+          {onPickArt && !splitCopies && <button type="button" className="btn btn-secondary btn-sm" disabled={disabled || excluded} onClick={event => { event.currentTarget.focus(); onPickArt(card); }} aria-label={`Pick art for ${card.displayName}`}>Pick art</button>}
           {onResetArt && !overridden?.tokenSides && (overridden || staged) && <button type="button" className="print-text-button" disabled={disabled} onClick={() => onResetArt(card)} aria-label={`Use original art for ${card.displayName}`}>Use original art</button>}
-          {onRemove && !overridden?.tokenBacks && card.selectionKey && card.baseQuantity > 0 && <button type="button" className="print-text-button" disabled={disabled || excluded} onClick={() => onRemove(card)} aria-label={`Remove ${card.baseQuantity} suggested ${card.baseQuantity === 1 ? 'copy' : 'copies'} of ${card.displayName}`}>{excluded ? 'Removed' : 'Remove'}</button>}
+          {onRemove && !splitCopies && card.selectionKey && card.baseQuantity > 0 && <button type="button" className="print-text-button" disabled={disabled || excluded} onClick={() => onRemove(card)} aria-label={`Remove ${card.baseQuantity} suggested ${card.baseQuantity === 1 ? 'copy' : 'copies'} of ${card.displayName}`}>{excluded ? 'Removed' : 'Remove'}</button>}
         </div>
       </li>;
     })}</ul>

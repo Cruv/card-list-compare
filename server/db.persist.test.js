@@ -27,6 +27,24 @@ const transactionHelpers = {
   runTransaction: (db, statements) => db.runTransaction(statements),
 };
 
+it('adds account session versions to an older database and keeps revocations after restart', async () => {
+  let db = await import('./db.js');
+  await db.initDb();
+  db.run("INSERT INTO users (username,password_hash,password_changed_at) VALUES ('fixture','saved-hash','2026-01-02 03:04:05')");
+  db.run('ALTER TABLE users DROP COLUMN session_version');
+  vi.resetModules();
+  db = await import('./db.js');
+  await db.initDb();
+  expect(db.get('SELECT password_hash, password_changed_at, session_version FROM users')).toEqual({
+    password_hash: 'saved-hash', password_changed_at: '2026-01-02 03:04:05', session_version: 0,
+  });
+  db.run('UPDATE users SET session_version = 2');
+  vi.resetModules();
+  db = await import('./db.js');
+  await db.initDb();
+  expect(db.get('SELECT session_version FROM users').session_version).toBe(2);
+});
+
 describe('saved artwork revision migration', () => {
   it('preserves legacy choices, explicit resets and never-configured decks at revision zero across restarts', async () => {
     let db = await import('./db.js');

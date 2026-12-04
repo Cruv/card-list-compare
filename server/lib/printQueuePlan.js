@@ -263,9 +263,13 @@ function selectPrintInputs(inputs, options) {
       throw printError('Every selected printing needs a card selection key and a valid Scryfall ID');
     }
     const tuple = printingSelectionTuple(override.selectionKey, 'printing');
-    const { tokenSides } = override;
+    const { tokenSides, frontOnlyQuantity } = override;
     if (tokenSides !== undefined && (!['front', 'both'].includes(tokenSides) || !tuple[1] || !tuple[2])) {
       throw printError('Token sides require an exact printing and must be front or both');
+    }
+    if (frontOnlyQuantity !== undefined && (tokenSides !== 'both' || !Number.isSafeInteger(frontOnlyQuantity)
+      || frontOnlyQuantity < 1 || frontOnlyQuantity > MAX_PRINT_COPIES)) {
+      throw printError('Front-only token copies need a whole quantity from 1 to 250 and a two-sided printing preference');
     }
     if (selectedPrintings.has(override.selectionKey)) throw printError('A card can have only one selected printing');
     const scryfallId = override.scryfallId.toLowerCase();
@@ -273,7 +277,7 @@ function selectPrintInputs(inputs, options) {
     totalBacks += tokenBacks?.reduce((sum, back) => sum + back.quantity, 0) ?? 0;
     if (totalBacks > MAX_PRINT_COPIES) throw printError(`Choose up to ${MAX_PRINT_COPIES} custom token backs per batch`);
     selectedPrintings.set(override.selectionKey, { scryfallId, ...(tokenSides === undefined ? {} : { tokenSides }),
-      ...(tokenBacks ? { tokenBacks } : {}) });
+      ...(tokenBacks ? { tokenBacks } : {}), ...(frontOnlyQuantity === undefined ? {} : { frontOnlyQuantity }) });
   }
   const printingOverrides = [...selectedPrintings].sort(([a], [b]) => a.localeCompare(b)).map(([selectionKey, choice]) => ({ selectionKey, ...choice }));
   const additionalCardText = options.additionalCardText ?? '';
@@ -297,7 +301,8 @@ function selectPrintInputs(inputs, options) {
     const choice = selectedPrintings.get(card.selectionKey);
     return choice ? { ...card, requestedScryfallId: choice.scryfallId, artSource: 'scryfall',
       ...(choice.tokenSides === undefined ? {} : { tokenSides: choice.tokenSides }),
-      ...(choice.tokenBacks ? { tokenBacks: choice.tokenBacks } : {}) } : card;
+      ...(choice.tokenBacks ? { tokenBacks: choice.tokenBacks } : {}),
+      ...(choice.frontOnlyQuantity === undefined ? {} : { frontOnlyQuantity: choice.frontOnlyQuantity }) } : card;
   });
   const totalCopies = cards.reduce((sum, card) => sum + card.quantity, 0);
   if (!Number.isSafeInteger(totalCopies) || totalCopies > MAX_PRINT_COPIES) throw printError(`PDF jobs support at most ${MAX_PRINT_COPIES} physical copies. This request needs ${totalCopies}.`);
@@ -317,21 +322,23 @@ export function savedPrintArt(savedArtwork, card, face) {
 }
 
 function splitTokenBackCopies(card) {
-  const { tokenBacks, ...front } = card;
-  if (!tokenBacks) return [card];
+  const { tokenBacks, frontOnlyQuantity, ...front } = card;
+  if (!tokenBacks && !frontOnlyQuantity) return [card];
   const variants = [];
   let additional = card.additionalQuantity;
   let remaining = card.quantity;
-  for (const { quantity: requested, ...tokenBack } of tokenBacks) {
+  function takeCopies(requested, options) {
     const quantity = Math.min(remaining, requested);
-    if (!quantity) break;
+    if (!quantity) return;
     // Copies added by the picker keep their paired faces when a suggested
     // copy with the same exact front is also present in the deck.
     const additionalQuantity = Math.min(quantity, additional);
-    variants.push({ ...front, quantity, baseQuantity: quantity - additionalQuantity, additionalQuantity, tokenBack });
+    variants.push({ ...front, quantity, baseQuantity: quantity - additionalQuantity, additionalQuantity, ...options });
     remaining -= quantity;
     additional -= additionalQuantity;
   }
+  for (const { quantity, ...tokenBack } of tokenBacks || []) takeCopies(quantity, { tokenBack });
+  if (frontOnlyQuantity) takeCopies(frontOnlyQuantity, { tokenSides: 'front' });
   if (remaining) variants.push({ ...front, quantity: remaining, baseQuantity: remaining - additional, additionalQuantity: additional });
   return variants;
 }

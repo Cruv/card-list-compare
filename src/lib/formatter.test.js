@@ -498,6 +498,18 @@ describe('formatForArchidekt', () => {
     expect(result).toBe('3x Nazgul');
   });
 
+  it('identifies a collector without a set in direct CSV export and carried-forward artwork', () => {
+    const csv = 'Name,Quantity,Collector Number,Finish\nSol Ring,1,263,foil';
+    for (const [current, previous] of [[csv, null], ['1 Sol Ring', csv]]) {
+      expect(() => formatForArchidekt(current, [], previous)).toThrow('Add a set code for Sol Ring (#263)');
+    }
+  });
+
+  it('rejects a CSV printing when its collector number would become part of the exported name', () => {
+    const csv = 'Name,Quantity,Set,Collector Number,Finish\nSol Ring,1,C21,A/B,foil';
+    expect(() => formatForArchidekt(csv)).toThrow(/Sol Ring/);
+  });
+
   // ── beforeText carry-forward ──────────────────────────────
 
   it('carries forward metadata from beforeText when afterText has none', () => {

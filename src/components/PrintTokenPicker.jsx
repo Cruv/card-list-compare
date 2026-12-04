@@ -61,10 +61,12 @@ export default function PrintTokenPicker({ source, tokensOnly = false, initialSe
   const shown = result?.choices || [];
   const selections = [...chosen.values()];
   const total = selections.reduce((sum, item) => sum + (item.quantity ?? 0), 0);
-  const invalid = total > 250 || selections.some(item => !Number.isInteger(item.quantity) || item.quantity < 1);
-  const suggestions = invalid ? [] : suggestPrintTokenPairs(selections, [...pairCandidates.values()], doubleSided);
+  const invalidQuantities = total > (doubleSided ? 500 : 250)
+    || selections.some(item => !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 250);
+  const suggestions = invalidQuantities ? [] : suggestPrintTokenPairs(selections, [...pairCandidates.values()], doubleSided);
   const pairs = suggestions.map(pair => doubleSided ? editPrintTokenPair(pair, pairEdits[pair.key]) : pair);
   const physicalCount = pairs.reduce((sum, pair) => sum + pair.quantity, 0);
+  const invalid = invalidQuantities || physicalCount > 250;
   const pairChoices = [...selections.map(({ token }) => token), ...shown];
   const action = tokensOnly ? 'Review' : 'Add';
 
@@ -184,7 +186,7 @@ export default function PrintTokenPicker({ source, tokensOnly = false, initialSe
           <p>Pairs are assigned automatically. Choosing a different back replaces that side of the pair.</p>
           <ul>{pairs.map(pair => <TokenPairOptions key={pair.key} pair={pair} edit={pairEdits[pair.key]} tokens={pairChoices} onEdit={updatePair} />)}</ul>
         </details>}
-        {invalid && <p role="alert">Choose positive whole quantities, up to 250 copies per batch.</p>}
+        {invalid && <p role="alert">Choose positive whole quantities that fit on up to 250 physical cards.</p>}
         {applyError && <p role="alert">{applyError}</p>}
         <button type="button" className="btn btn-primary" disabled={invalid || !physicalCount} onClick={apply}>{physicalCount > 0 ? `${action} ${physicalCount} ${physicalCount === 1 ? 'token' : 'tokens'}` : `${action} selected tokens`}</button>
       </footer>

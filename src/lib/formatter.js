@@ -1,5 +1,6 @@
 import { parse } from './parser.js';
 import { cardIdentityKey, normalizeCardName } from './cardIdentity.js';
+import { buildMetadataLookup, matchesPrintedCard, takePrintingCopies } from './printingMetadata.js';
 
 /**
  * Build a header line with commander name(s) and timestamp.
@@ -275,34 +276,6 @@ export function formatReddit(diffResult, typeMap) {
 }
 
 /**
- * Build a metadata lookup from parsed deck data.
- * Returns Map<string(lowercased name), Array<{ setCode, collectorNumber, isFoil, quantity }>>
- * Stores all printings per card name to support multi-printing cards (e.g. Nazgul).
- */
-function buildMetadataLookup(parsed) {
-  const lookup = new Map();
-
-  function addEntries(map) {
-    for (const [, entry] of map) {
-      const key = normalizeCardName(entry.displayName);
-      if (entry.setCode || entry.collectorNumber) {
-        if (!lookup.has(key)) lookup.set(key, []);
-        lookup.get(key).push({
-          setCode: entry.setCode,
-          collectorNumber: entry.collectorNumber,
-          isFoil: entry.isFoil || false,
-          quantity: entry.quantity,
-        });
-      }
-    }
-  }
-
-  addEntries(parsed.mainboard);
-  addEntries(parsed.sideboard);
-  return lookup;
-}
-
-/**
  * Format a deck list text for Archidekt import.
  * Commander cards get an inline "[Commander{top}]" tag so Archidekt
  * auto-assigns them to the command zone on import.
@@ -323,65 +296,19 @@ export function formatForArchidekt(text, commanders = [], beforeText = null) {
     ...parsed.commanders.map(normalizeCardName),
   ]);
 
-  // Build metadata lookup from beforeText for carry-forward
-  const beforeLookup = beforeText ? buildMetadataLookup(parse(beforeText)) : new Map();
-  // Reserve printings already explicitly present in the destination before
-  // filling its bare lines, so carrying artwork forward cannot reuse a copy
-  // that was already accounted for by another destination line.
-  for (const entry of [...parsed.mainboard.values(), ...parsed.sideboard.values()]) {
-    if (!entry.setCode && !entry.collectorNumber) continue;
-    let remaining = entry.quantity;
-    for (const printing of beforeLookup.get(normalizeCardName(entry.displayName)) || []) {
-      if (cardIdentityKey({ ...printing, name: entry.displayName }) !== cardIdentityKey(entry)) continue;
-      const take = Math.min(printing.quantity, remaining);
-      printing.quantity -= take;
-      remaining -= take;
-      if (!remaining) break;
-    }
-  }
-
-  /**
-   * Get carry-forward metadata for a card entry that has no metadata of its own.
-   * For multi-printing cards, returns printings sequentially to distribute artworks.
-   * Returns an array of { setCode, collectorNumber, isFoil, quantity } entries
-   * that cover the requested quantity, or null if no metadata is available.
-   */
-  function getBeforeMetadata(entry) {
-    const key = normalizeCardName(entry.displayName);
-    const printings = beforeLookup.get(key);
-    if (!printings || printings.length === 0) return null;
-
-    // Multi-printing — distribute across artworks
-    const result = [];
-    let remaining = entry.quantity;
-
-    for (let i = 0; i < printings.length && remaining > 0; i++) {
-      const p = printings[i];
-      const take = Math.min(p.quantity, remaining);
-      if (take > 0) {
-        result.push({ ...p, quantity: take });
-        p.quantity -= take;
-        remaining -= take;
-      }
-    }
-
-    // If we still have remaining, assign to first printing
-    if (remaining > 0) {
-      if (result.length > 0) {
-        result[0] = { ...result[0], quantity: result[0].quantity + remaining };
-      } else {
-        result.push({ ...printings[0], quantity: remaining });
-      }
-    }
-
-    return result;
-  }
+  const beforeLookup = beforeText ? buildMetadataLookup(parse(beforeText), parsed) : new Map();
 
   function formatLine(qty, displayName, setCode, collectorNumber, isFoil) {
+    if (collectorNumber && !setCode) {
+      throw new Error(`Add a set code for ${displayName} (#${collectorNumber}) before copying for Archidekt.`);
+    }
     let line = `${qty}x ${displayName}`;
     if (setCode) line += ` (${setCode})`;
     if (collectorNumber) line += ` ${collectorNumber}`;
     if (isFoil) line += ` *F*`;
+    if (!matchesPrintedCard(line, { quantity: qty, displayName, setCode, collectorNumber, isFoil })) {
+      throw new Error(`Check the name, set and collector number for ${displayName} before copying for Archidekt.`);
+    }
     if (allCommanders.has(normalizeCardName(displayName))) {
       line += ` [Commander{top}]`;
     }
@@ -395,8 +322,8 @@ export function formatForArchidekt(text, commanders = [], beforeText = null) {
     }
 
     // Try carry-forward from beforeText
-    const beforeMeta = getBeforeMetadata(entry);
-    if (beforeMeta) {
+    const beforeMeta = takePrintingCopies(beforeLookup.get(normalizeCardName(entry.displayName)), entry.quantity);
+    if (beforeMeta.length) {
       return beforeMeta.map(m =>
         formatLine(m.quantity, entry.displayName, m.setCode, m.collectorNumber, entry.isFoil || m.isFoil)
       );

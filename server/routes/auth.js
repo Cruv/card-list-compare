@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import bcrypt from 'bcryptjs';
+import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import { get, run, all, transaction } from '../db.js';
 import { createToken, requireAuth, invalidateAuthCache } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/rateLimit.js';
-import { validatePassword } from '../middleware/validate.js';
+import { requireIntParam, validatePassword } from '../middleware/validate.js';
 import { isEmailConfigured, sendPasswordResetEmail, sendVerificationEmail } from '../lib/email.js';
 import { hashToken } from '../lib/tokens.js';
 import { purgeUserPrintJobs } from '../lib/printQueue.js';
@@ -44,19 +44,29 @@ function issueVerification(userId) {
   return token;
 }
 
+function registrationMode() {
+  const value = get("SELECT value FROM server_settings WHERE key = 'registration_enabled'")?.value || 'open';
+  return value === 'false' ? 'closed' : value === 'true' ? 'open' : value;
+}
+
+function checkRegistration(username, inviteCode) {
+  const mode = registrationMode();
+  if (mode === 'closed') return { status: 403, error: 'Registration is currently disabled. Contact an admin for an account.' };
+  let invite;
+  if (mode === 'invite') {
+    if (typeof inviteCode !== 'string' || !inviteCode.trim()) return { status: 400, error: 'An invite code is required to register' };
+    invite = get(`SELECT *, julianday(expires_at) > julianday('now') AS unexpired
+                  FROM invite_codes WHERE code = ?`, [inviteCode.trim()]);
+    if (!invite) return { status: 400, error: 'Invalid invite code' };
+    if (invite.max_uses > 0 && invite.use_count >= invite.max_uses) return { status: 400, error: 'This invite code has been fully used' };
+    if (invite.expires_at != null && !invite.unexpired) return { status: 400, error: 'This invite code has expired' };
+  }
+  if (get('SELECT id FROM users WHERE username = ?', [username])) return { status: 409, error: 'Username already taken' };
+  return { invite };
+}
+
 router.post('/register', authLimiter, async (req, res) => {
   try {
-    // Check registration mode
-    const regSetting = get("SELECT value FROM server_settings WHERE key = 'registration_enabled'");
-    const mode = regSetting?.value || 'open';
-
-    // Backward compat: 'false' → closed, 'true' → open
-    const normalizedMode = mode === 'false' ? 'closed' : mode === 'true' ? 'open' : mode;
-
-    if (normalizedMode === 'closed') {
-      return res.status(403).json({ error: 'Registration is currently disabled. Contact an admin for an account.' });
-    }
-
     const { username, password, inviteCode } = req.body;
 
     if (!username || typeof username !== 'string' || username.trim().length < 3 || username.trim().length > 30) {
@@ -70,43 +80,23 @@ router.post('/register', authLimiter, async (req, res) => {
       return res.status(400).json({ error: pwError });
     }
 
-    // Validate invite code if in invite mode
-    let invite = null;
-    if (normalizedMode === 'invite') {
-      if (!inviteCode || typeof inviteCode !== 'string' || !inviteCode.trim()) {
-        return res.status(400).json({ error: 'An invite code is required to register' });
-      }
-      invite = get('SELECT * FROM invite_codes WHERE code = ?', [inviteCode.trim()]);
-      if (!invite) {
-        return res.status(400).json({ error: 'Invalid invite code' });
-      }
-      if (invite.max_uses > 0 && invite.use_count >= invite.max_uses) {
-        return res.status(400).json({ error: 'This invite code has been fully used' });
-      }
-      if (invite.expires_at) {
-        const expiresAt = new Date(invite.expires_at + 'Z').getTime();
-        if (expiresAt < Date.now()) {
-          return res.status(400).json({ error: 'This invite code has expired' });
-        }
-      }
-    }
+    const name = username.trim();
+    const initial = checkRegistration(name, inviteCode);
+    if (initial.error) return res.status(initial.status).json({ error: initial.error });
 
-    const existing = get('SELECT id FROM users WHERE username = ?', [username.trim()]);
-    if (existing) {
-      return res.status(409).json({ error: 'Username already taken' });
-    }
+    const hash = await hashPassword(password);
+    const current = checkRegistration(name, inviteCode);
+    if (current.error) return res.status(current.status).json({ error: current.error });
+    const userId = transaction(() => {
+      const { lastInsertRowid } = run('INSERT INTO users (username, password_hash) VALUES (?, ?)', [name, hash]);
+      if (current.invite) {
+        run('UPDATE invite_codes SET use_count = use_count + 1 WHERE id = ?', [current.invite.id]);
+        run('INSERT INTO invite_redemptions (invite_code_id, user_id) VALUES (?, ?)', [current.invite.id, lastInsertRowid]);
+      }
+      return lastInsertRowid;
+    });
 
-    const hash = await bcrypt.hash(password, 10);
-    const result = run('INSERT INTO users (username, password_hash) VALUES (?, ?)', [username.trim(), hash]);
-
-    // Track invite redemption
-    if (invite) {
-      run('UPDATE invite_codes SET use_count = use_count + 1 WHERE id = ?', [invite.id]);
-      run('INSERT INTO invite_redemptions (invite_code_id, user_id) VALUES (?, ?)',
-        [invite.id, result.lastInsertRowid]);
-    }
-
-    const user = { id: result.lastInsertRowid, username: username.trim(), is_admin: 0 };
+    const user = { id: userId, username: name, is_admin: 0 };
     const token = createToken(user);
 
     res.status(201).json({ token, user: { id: user.id, username: user.username, email: null, isAdmin: false } });
@@ -129,11 +119,11 @@ router.post('/login', authLimiter, async (req, res) => {
     const unavailable = loginUnavailable(checkedUser, res);
     if (unavailable) return unavailable;
 
-    const valid = await bcrypt.compare(password, checkedUser.password_hash);
+    const valid = await verifyPassword(password, checkedUser.password_hash);
     // Other requests can record a failure, suspend the user, or change the
     // password during bcrypt. Read current state before the synchronous write.
     const user = get(loginUserSql, [username.trim()]);
-    if (!user || user.id !== checkedUser.id || user.password_hash !== checkedUser.password_hash) return invalidLogin(res);
+    if (!user || user.id !== checkedUser.id || user.password_hash !== checkedUser.password_hash || user.session_version !== checkedUser.session_version) return invalidLogin(res);
     const nowUnavailable = loginUnavailable(user, res);
     if (nowUnavailable) return nowUnavailable;
 
@@ -174,7 +164,7 @@ router.post('/change-password', requireAuth, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
 
-    if (!currentPassword || !newPassword) {
+    if (typeof currentPassword !== 'string' || !currentPassword || !newPassword) {
       return res.status(400).json({ error: 'Current password and new password are required' });
     }
     const pwError = validatePassword(newPassword);
@@ -187,14 +177,14 @@ router.post('/change-password', requireAuth, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const valid = await bcrypt.compare(currentPassword, user.password_hash);
+    const valid = await verifyPassword(currentPassword, user.password_hash);
     if (!valid) {
       return res.status(401).json({ error: 'Current password is incorrect', code: 'INVALID_CREDENTIALS' });
     }
 
-    const hash = await bcrypt.hash(newPassword, 10);
+    const hash = await hashPassword(newPassword);
     const changed = transaction(() => {
-      const update = run("UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ? AND password_hash = ? AND suspended = 0", [hash, user.id, user.password_hash]);
+      const update = run("UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), session_version = session_version + 1 WHERE id = ? AND password_hash = ? AND session_version = ? AND suspended = 0", [hash, user.id, user.password_hash, user.session_version]);
       if (update.changes) run('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0', [user.id]);
       return update.changes;
     });
@@ -369,11 +359,11 @@ router.post('/reset-password', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Invalid or expired reset link. Please request a new one.' });
     }
 
-    const hash = await bcrypt.hash(newPassword, 10);
+    const hash = await hashPassword(newPassword);
     const userId = transaction(() => {
       const resetToken = get(resetTokenSql, [tokenHash]);
       if (!resetToken) return null;
-      run("UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?", [hash, resetToken.user_id]);
+      run("UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), session_version = session_version + 1 WHERE id = ?", [hash, resetToken.user_id]);
       run('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0', [resetToken.user_id]);
       return resetToken.user_id;
     });
@@ -394,7 +384,7 @@ router.delete('/account', requireAuth, async (req, res) => {
   try {
     const { confirmUsername } = req.body;
 
-    if (!confirmUsername) {
+    if (typeof confirmUsername !== 'string' || !confirmUsername) {
       return res.status(400).json({ error: 'Username confirmation is required' });
     }
 
@@ -407,8 +397,8 @@ router.delete('/account', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Username does not match' });
     }
 
-    purgeUserPrintJobs(user.id);
-    run('DELETE FROM users WHERE id = ?', [user.id]);
+    purgeUserPrintJobs(user.id, () => run('DELETE FROM users WHERE id = ?', [user.id]));
+    invalidateAuthCache(user.id);
     res.json({ success: true });
   } catch (err) {
     if (err.status === 409) return res.status(409).json({ error: err.message });
@@ -424,10 +414,7 @@ router.get('/email-configured', (_req, res) => {
 
 // Check if registration is open (public endpoint for UI)
 router.get('/registration-status', (_req, res) => {
-  const setting = get("SELECT value FROM server_settings WHERE key = 'registration_enabled'");
-  const value = setting?.value || 'open';
-  // Backward compat: 'true' → 'open', 'false' → 'closed'
-  const mode = value === 'true' ? 'open' : value === 'false' ? 'closed' : value;
+  const mode = registrationMode();
   // Return both new and legacy format for backward compat
   res.json({ registrationMode: mode, registrationEnabled: mode !== 'closed' });
 });
@@ -490,8 +477,8 @@ router.get('/my-invites', requireAuth, (req, res) => {
 // Delete own invite code (or any if admin)
 router.delete('/invite/:id', requireAuth, (req, res) => {
   try {
-    const inviteId = parseInt(req.params.id, 10);
-    if (isNaN(inviteId)) return res.status(400).json({ error: 'Invalid invite ID' });
+    const inviteId = requireIntParam(req, res, 'id');
+    if (inviteId === null) return;
 
     const user = get('SELECT id, is_admin FROM users WHERE id = ?', [req.user.userId]);
     if (!user) return res.status(404).json({ error: 'User not found' });

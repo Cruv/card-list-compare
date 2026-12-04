@@ -1,13 +1,14 @@
 import { get, run, transaction } from '../db.js';
 import { latestSnapshot, structuredCards, textHash } from './structuredSnapshots.js';
 import { fetchDeck } from './archidekt.js';
-import { archidektToText } from './deckToText.js';
+import { archidektToText, formatDeckCardLine } from './deckToText.js';
 import { archidektLineupKey, keepArchidektLocalPrintings } from './archidektLineup.js';
 import { enrichDeckText } from './enrichDeckText.js';
 import { pruneSnapshots } from './pruneSnapshots.js';
+import { matchesPrintedCard } from '../../src/lib/printingMetadata.js';
 import { parse, sectionedLines } from '../../src/lib/parser.js';
 import { COMMANDER_HEADER, MAINBOARD_HEADER, SIDEBOARD_HEADER, MAYBEBOARD_HEADER,
-  ABOUT_HEADER, COMMENT_LINE, COMMENT_PREFIX } from '../../src/lib/constants.js';
+  ABOUT_HEADER, COMMENT_LINE, COMMENT_PREFIX, PRINTING_BRACKET_BODY } from '../../src/lib/constants.js';
 import { trackedDeckSourceLink, sourceTrackingState, recordSourceTrackingStatus, sourceFailureMessage } from './deckSources.js';
 import { fetchTrackedProviderSource } from './trackedProviderSource.js';
 
@@ -185,8 +186,10 @@ export function refreshArchidektDeck(userId, deckId) {
         return !entry || !Number.isSafeInteger(entry.quantity) || entry.quantity <= 0 || entry.quantity > 1000000 ||
           typeof name !== 'string' || !name.trim() || /[\r\n]/.test(name) ||
           (set && (typeof set !== 'string' || !/^[a-z0-9]+$/i.test(set))) ||
-          (collector && (typeof collector !== 'string' || !set || !/^[\w-]+$/.test(collector))) ||
-          !['Normal', 'Foil'].includes(entry.modifier || 'Normal');
+          (collector && (typeof collector !== 'string' || !set || !PRINTING_BRACKET_BODY.test(collector))) ||
+          !['Normal', 'Foil'].includes(entry.modifier || 'Normal') ||
+          !matchesPrintedCard(formatDeckCardLine(entry.quantity, name, set, collector, entry.modifier === 'Foil'),
+            { quantity: entry.quantity, displayName: name, setCode: set, collectorNumber: collector, isFoil: entry.modifier === 'Foil' });
       })) fail(502, 'invalid_source_response', 'Archidekt returned an incomplete deck. Your current deck is preserved.');
       const { text, commanders } = archidektToText(data);
       observation = { rawText: text, commanders, name: data.name };
@@ -241,8 +244,9 @@ export function reviewSource(userId, deckId, input) {
     const text = action === 'merge' ? reviewedText : row.source_text;
     let resultSnapshotId = null;
     if (action !== 'keep' && text !== state.currentText) {
+      const providerName = { archidekt: 'Archidekt', moxfield: 'Moxfield', deckcheck: 'DeckCheck' }[state.sourceProvider];
       resultSnapshotId = String(run('INSERT INTO deck_snapshots (tracked_deck_id,deck_text,nickname) VALUES (?,?,?)',
-        [deckId, text, action === 'source' ? 'Reviewed Archidekt source' : 'Reviewed source merge']).lastInsertRowid);
+        [deckId, text, action === 'source' ? `Reviewed ${providerName} source` : 'Reviewed source merge']).lastInsertRowid);
       const commanders = parse(text).commanders;
       const hasCommanderHeading = text.split(/\r?\n/).some(line => COMMANDER_HEADER.test(line.replace(COMMENT_PREFIX, '')));
       // Match deckProposals.updateReviewedCommanders: untagged source/merge

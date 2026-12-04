@@ -4,11 +4,12 @@
  */
 export function requireIntParam(req, res, paramName) {
   const raw = req.params[paramName];
-  if (!/^\d+$/.test(raw)) {
+  const id = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id <= 0) {
     res.status(400).json({ error: `Invalid ${paramName}: must be a positive integer` });
     return null;
   }
-  return parseInt(raw, 10);
+  return id;
 }
 
 /**

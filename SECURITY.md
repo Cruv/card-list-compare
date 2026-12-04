@@ -28,7 +28,9 @@ Report issues privately to the repository owner.
 
 ## Authentication & sessions
 
-- **Passwords:** bcrypt (`bcryptjs`), never stored or logged in plaintext.
+- **Passwords:** bcrypt (`bcryptjs`). New passwords of 72 UTF-8 bytes or longer use a
+  tagged bcrypt hash of their SHA-256 digest so the entire input counts. Existing bcrypt
+  hashes keep their original behavior until the password is changed.
 - **Sessions:** stateless HS256 JWT bearer tokens, 7-day expiry, signed with `JWT_SECRET`.
   Sent as `Authorization: Bearer …`; the client keeps the token in `localStorage`.
   A `SESSION_INVALID` response clears the bearer used by that request if it remains the
@@ -43,10 +45,13 @@ Report issues privately to the repository owner.
   validated reload. Private routes remain gated until account
   validation succeeds. A completed password reset removes the reset URL and synchronizes
   the client route without replaying the token.
-- **Invalidation:** `requireAuth` re-checks the user each request (short TTL cache) for
-  suspension and compares the token's `iat` against `password_changed_at`, so a password
-  change or suspend invalidates existing sessions. Admin status is always re-read from the
-  DB, never trusted from the token alone. (`server/middleware/auth.js`)
+- **Invalidation:** password updates, forced logout and suspension changes advance a
+  durable account session version. Each authenticated request checks the version and
+  suspension state using a short-lived cache invalidated on change or account deletion.
+  Legacy tokens retain the historical UTC cutoff until the first revision change.
+  Admin permissions are checked in the database.
+- **Invitations:** registration rechecks the current mode, expiry, remaining uses and
+  username after password preparation. Account creation and invite redemption commit together.
 - **Brute force:** login records each failure against the current account state and locks
   the account for 15 minutes on the fifth failure. `authLimiter` caps auth endpoints per IP.
 - **Email/reset tokens:** stored as **SHA-256 hashes** — the raw token is emailed and lookups

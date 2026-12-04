@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
+import useRemoteRead from '../../hooks/useRemoteRead';
+import AdminReadError from './AdminReadError';
 import { getAdminShares, adminDeleteShare } from '../../lib/api';
 import { useConfirm } from '../ConfirmModal';
 import { toast } from '../Toast';
@@ -15,19 +16,9 @@ function formatSize(before, after) {
 }
 
 export default function AdminShares() {
-  const [shares, setShares] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error, refresh } = useRemoteRead(getAdminShares);
+  const shares = data?.shares ?? [];
   const [confirm, ConfirmDialog] = useConfirm();
-
-  const refresh = useCallback(() => {
-    setLoading(true);
-    getAdminShares()
-      .then(d => setShares(d.shares))
-      .catch(() => toast.error('Failed to load shares'))
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => { refresh(); }, [refresh]);
 
   async function handleDelete(id) {
     const confirmed = await confirm({
@@ -51,9 +42,10 @@ export default function AdminShares() {
       {ConfirmDialog}
       <h3>Shared Comparisons</h3>
 
-      {loading && shares.length === 0 && <p className="admin-empty">Loading...</p>}
+      {error && <AdminReadError label="shared comparisons" error={error} retry={refresh} />}
+      {loading && <p className="admin-empty">Loading...</p>}
 
-      {!loading && shares.length === 0 && <p className="admin-empty">No shared comparisons.</p>}
+      {data && shares.length === 0 && <p className="admin-empty">No shared comparisons.</p>}
 
       {shares.length > 0 && (
         <ul className="admin-shares-list">

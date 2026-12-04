@@ -10,6 +10,7 @@ import {
   getNotificationHistory,
 } from '../lib/api';
 import DeckGridCard from './DeckGridCard';
+import useRemoteRead from '../hooks/useRemoteRead';
 import useDeckArtwork, { deckCommanders } from '../hooks/useDeckArtwork';
 import Icon from './Icon';
 import Skeleton from './Skeleton';
@@ -686,22 +687,12 @@ function DeckOverlapAnalysis() {
 // --- Notification History ---
 
 function NotificationHistory() {
-  const [notifications, setNotifications] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
   const limit = 20;
-
-  useEffect(() => {
-    setLoading(true);
-    getNotificationHistory(page, limit)
-      .then(data => {
-        setNotifications(data.notifications);
-        setTotal(data.total);
-      })
-      .catch(() => toast.error('Failed to load notification history'))
-      .finally(() => setLoading(false));
-  }, [page]);
+  const read = useCallback(signal => getNotificationHistory(page, limit, signal), [page]);
+  const { data, loading, error, refresh } = useRemoteRead(read, page, setPage, limit);
+  const notifications = data?.notifications ?? [];
+  const total = data?.total ?? 0;
 
   function formatDate(iso) {
     if (!iso) return '';
@@ -751,6 +742,11 @@ function NotificationHistory() {
 
       {loading ? (
         <Skeleton lines={5} />
+      ) : error ? (
+        <div role="alert">Could not load alert history. {error}{' '}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={refresh}>Retry</button>
+          {page > 1 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPage(page - 1)}>Previous</button>}
+        </div>
       ) : notifications.length === 0 ? (
         <p className="settings-tracker-empty">No notifications sent yet.</p>
       ) : (

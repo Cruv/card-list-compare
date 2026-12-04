@@ -129,10 +129,11 @@ each is rejected by the other app's routes.
 | Storage | AES-256-GCM under `.manasync-bridge-key` beside `DB_PATH`, or `MANASYNC_BRIDGE_KEY` | AES-256-GCM under ManaSync's `ENCRYPTION_KEY` |
 | Revoking it | CLC stops reading ownership and stops delivering confirmations; saved confirmations wait for a reconnect of the **same** account | ManaSync stops importing decks and marks the connection `needs_auth` with a Reconnect action |
 
-Rotating a token within the same account is safe: pending work is pinned to the account and
-backend, not to the token string. Connecting a **different** account leaves existing saved work
-untouched and refuses to deliver it through the replacement — reconnect the original account, or
-reconcile each confirmation's receipt.
+A pending write belongs to the original backend, account and actor. With a replacement
+actor on the same account, choose **Inspect receipt and holding** for a confirmation
+or **Inspect decision receipt** for a dismissal.
+Retrying the write requires the original actor. Switching accounts keeps the earlier
+account’s saved work available for reconciliation when it reconnects.
 
 ## Ownership and buying originals
 

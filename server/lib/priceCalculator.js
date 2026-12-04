@@ -14,7 +14,7 @@ const validPrice = price => Number.isFinite(price) && price >= 0;
 export async function computeDeckPrices(deckId, snapshot) {
   const snapshotId = snapshot?.id;
   const deckText = snapshot?.deck_text;
-  if (!snapshotId || !deckText) return null;
+  if (!snapshotId || typeof deckText !== 'string') return null;
 
   const parsed = parse(deckText);
   if (parsed.problems.length && deckTextIncompatibilities(deckText, { includeSideboard: false }).length) return null;

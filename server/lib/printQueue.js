@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, existsSync, readdirSync, statSync, realpathSync } from 'node:fs';
-import { get, all, run, runTransaction } from '../db.js';
+import { get, all, run, runTransaction, transaction } from '../db.js';
 import { buildPrintPlan, publicPrintPlan, printError, sha256 } from './printQueuePlan.js';
 import { frozenManifest, inspectFrozenPrintArtwork, prepareFrozenPrintImages, preparePrintImages } from './printQueueImages.js';
 import { hashPrintPdf, printFileFingerprint } from './printPdfHash.js';
@@ -30,7 +30,6 @@ const LEASE_MS = 120000;
 const LEASE_RENEW_THRESHOLD_MS = LEASE_MS / 2;
 const STATION_ID = 'household';
 const ACTIVE_STATES = ACTIVE_PRINT_STATES;
-const PHYSICAL_STATES = ['submitting', 'submitted', 'awaiting_refeed', 'awaiting_paper_reset', 'uncertain'];
 const NEVER_EXPIRE = ['preparing', 'queued', 'backs_pending', ...ACTIVE_STATES];
 let workerActive = false;
 let timer;
@@ -390,7 +389,7 @@ export async function processNextPrintJob() {
     const copies = row.source_job_id
       ? await prepareFrozenPrintImages(ownerJob(row.user_id, row.tracked_deck_id, row.source_job_id), jobDir(row.source_job_id),
         retainedArtworkDir(row.user_id), jobDir(row.id), progress, controller.signal, plan.sourceManifestSha256)
-      : await preparePrintImages(plan, jobDir(row.id), progress);
+      : await preparePrintImages(plan, jobDir(row.id), progress, controller.signal);
     assertActive();
     const maxOutputBytes = MAX_PRINT_JOB_BYTES - totalStorage(jobDir(row.id)) - MANIFEST_RESERVE_BYTES;
     if (maxOutputBytes <= 0) throw printError('Source images exceed the print-job storage limit', 507);
@@ -422,7 +421,7 @@ export async function processNextPrintJob() {
     if (row.source_job_id && generated.recipe?.id !== plan.targetRecipeId) {
       throw printError('The PDF generator returned a different paper recipe. Open the source batch and review the layout again.', 409);
     }
-    if (row.source_job_id || copies.some(copy => copy.back?.sourceFace === 'front')) assertRenderedArtwork(copies, generated.images, !!row.source_job_id);
+    assertRenderedArtwork(copies, generated.images, !!row.source_job_id);
     if (totalStorage(jobDir(row.id)) > MAX_PRINT_JOB_BYTES) throw printError('Generated job exceeds the 2 GiB storage limit', 507);
     let outputBytes = 0;
     if (!Array.isArray(generated.artifacts) || generated.artifacts.length > MAX_PRINT_ARTIFACTS) throw printError('Generator returned too many artifacts', 500);
@@ -728,19 +727,43 @@ export function ownedPrintManifest(userId, deckId, id) {
   if (sha256(row.manifest_json) !== row.manifest_sha256) throw printError('Print manifest checksum mismatch', 409);
   return parse(row.manifest_json);
 }
+function removeExpiredFiles(id) {
+  try {
+    rmSync(jobDir(safeId(id, 'print job ID')), { recursive: true, force: true });
+  } catch (error) {
+    console.error('[PrintQueue] Expired PDF file cleanup will retry:', error.code || error.message);
+  }
+}
+
+function expirePrintArtifacts(row) {
+  if (row.state !== 'expired') {
+    transaction(() => run("UPDATE print_jobs SET state = 'expired', updated_at = ? WHERE id = ?", [now(), row.id]));
+  }
+  removeExpiredFiles(row.id);
+}
+
 export function expireOwnedPrintArtifacts(userId, deckId, id) {
   const row = ownerJob(userId, deckId, id);
   if (NEVER_EXPIRE.includes(row.state)) throw printError('Active print artifacts must be kept until the job is canceled or reconciled', 409);
-  rmSync(jobDir(id), { recursive: true, force: true });
-  run("UPDATE print_jobs SET state = 'expired', updated_at = ? WHERE id = ?", [now(), id]);
+  expirePrintArtifacts(row);
   return getOwnedPrintJob(userId, deckId, id);
 }
 
 export function cleanupPrintArtifacts() {
-  for (const row of all("SELECT * FROM print_jobs WHERE datetime(COALESCE(expires_at, datetime(updated_at, '+7 days'))) <= datetime('now')")) {
-    if (NEVER_EXPIRE.includes(row.state) || row.state === 'expired') continue;
-    rmSync(jobDir(row.id), { recursive: true, force: true });
-    run("UPDATE print_jobs SET state = 'expired', updated_at = ? WHERE id = ?", [now(), row.id]);
+  for (const purge of all('SELECT * FROM print_file_purges')) finishPrintFilePurge(purge);
+  // The saved expired state also records the intent to remove its PDFs. Check
+  // directories still on disk rather than reading the entire expired history.
+  try {
+    for (const id of readdirSync(PRINT_JOBS_DIR)) {
+      if (get("SELECT 1 FROM print_jobs WHERE id = ? AND state = 'expired'", [id])) removeExpiredFiles(id);
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('[PrintQueue] Could not check expired PDF directories:', error.code || error.message);
+  }
+  for (const row of all("SELECT id, state FROM print_jobs WHERE state != 'expired' AND datetime(COALESCE(expires_at, datetime(updated_at, '+7 days'))) <= datetime('now')")) {
+    if (NEVER_EXPIRE.includes(row.state)) continue;
+    try { expirePrintArtifacts(row); }
+    catch (error) { console.error('[PrintQueue] Could not expire batch:', error.message); }
   }
   const retained = all("SELECT manifest_json FROM print_jobs WHERE manifest_json IS NOT NULL AND state != 'expired'")
     .map(row => parse(row.manifest_json)?.generatorRuntimeVersion).filter(Boolean);
@@ -751,23 +774,35 @@ export function cleanupPrintArtifacts() {
     .catch(error => console.error('[PrintQueue] Runtime retention cleanup failed:', error.message));
 }
 
-export function purgeUserPrintJobs(userId) {
+function finishPrintFilePurge(purge) {
+  try {
+    const ids = parse(purge.job_ids_json);
+    if (!Number.isSafeInteger(purge.user_id) || purge.user_id < 1 || !Array.isArray(ids)) throw new Error('Invalid print cleanup record');
+    for (const id of ids) safeId(id, 'print job ID');
+    for (const id of ids) rmSync(jobDir(id), { recursive: true, force: true });
+    rmSync(retainedArtworkDir(purge.user_id), { recursive: true, force: true });
+    transaction(() => run('DELETE FROM print_file_purges WHERE id = ?', [purge.id]));
+  } catch (error) {
+    console.error('[PrintQueue] Deleted account file cleanup will retry:', error.code || error.message);
+  }
+}
+
+export function purgeUserPrintJobs(userId, deleteAccount = () => {}) {
   const rows = all('SELECT * FROM print_jobs WHERE user_id = ?', [userId]);
-  if (rows.some(row => PHYSICAL_STATES.includes(row.state) || row.cancel_requested
-    || (ACTIVE_STATES.includes(row.state) && row.back_request_json)
+  if (rows.some(row => ACTIVE_STATES.includes(row.state) || row.cancel_requested
+    || (row.state === 'backs_pending' && row.back_request_json)
     || parse(row.steps_json).some(step => ['submitting', 'submitted', 'uncertain'].includes(step.state)))) {
     throw printError('Reconcile active print submissions at the household station before deleting this account', 409);
   }
-  for (const row of rows) {
-    controllers.get(row.id)?.abort();
-    runTransaction([
-      { sql: 'DELETE FROM print_job_events WHERE job_id = ?', params: [row.id] },
-      { sql: 'DELETE FROM print_jobs WHERE id = ?', params: [row.id] },
-    ]);
-    rmSync(jobDir(row.id), { recursive: true, force: true });
-  }
-  // Retained confirmation artwork outlives job expiry, but not account deletion.
-  rmSync(join(dataDir, 'manasync-artwork', String(userId)), { recursive: true, force: true });
+  const jobIds = json(rows.map(row => row.id));
+  const purgeId = transaction(() => {
+    run('DELETE FROM print_job_events WHERE job_id IN (SELECT id FROM print_jobs WHERE user_id = ?)', [userId]);
+    run('DELETE FROM print_jobs WHERE user_id = ?', [userId]);
+    deleteAccount();
+    return run('INSERT INTO print_file_purges (user_id, job_ids_json) VALUES (?, ?)', [userId, jobIds]).lastInsertRowid;
+  });
+  for (const row of rows) controllers.get(row.id)?.abort();
+  finishPrintFilePurge({ id: purgeId, user_id: userId, job_ids_json: jobIds });
 }
 
 export function assertStationArtifactCapacity(row, maxArtifacts) {

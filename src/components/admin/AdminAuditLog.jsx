@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
+import useRemoteRead from '../../hooks/useRemoteRead';
 import { getAdminAuditLog, adminCleanupAuditLog } from '../../lib/api';
 import { toast } from '../Toast';
 
@@ -42,27 +43,16 @@ const ACTION_OPTIONS = [
 ];
 
 export default function AdminAuditLog() {
-  const [entries, setEntries] = useState([]);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [limit] = useState(50);
+  const limit = 50;
   const [actionFilter, setActionFilter] = useState('');
-  const [loading, setLoading] = useState(true);
   const [cleanupDays, setCleanupDays] = useState('90');
   const [cleaning, setCleaning] = useState(false);
 
-  const refresh = useCallback(() => {
-    setLoading(true);
-    getAdminAuditLog({ page, limit, action: actionFilter || undefined })
-      .then(d => {
-        setEntries(d.entries || []);
-        setTotal(d.total || 0);
-      })
-      .catch(() => toast.error('Failed to load audit log'))
-      .finally(() => setLoading(false));
-  }, [page, limit, actionFilter]);
-
-  useEffect(() => { refresh(); }, [refresh]);
+  const read = useCallback(signal => getAdminAuditLog({ page, limit, action: actionFilter || undefined }, signal), [page, actionFilter]);
+  const { data, loading, error, refresh } = useRemoteRead(read, page, setPage, limit);
+  const entries = data?.entries ?? [];
+  const total = data?.total ?? 0;
 
   function handleFilterChange(value) {
     setActionFilter(value);
@@ -77,7 +67,8 @@ export default function AdminAuditLog() {
     try {
       const result = await adminCleanupAuditLog(days);
       toast.success(`Removed ${result.removed} audit entries older than ${days} days`);
-      if (page === 1) refresh(); else setPage(1);
+      setPage(1);
+      refresh();
     } catch (error) { toast.error(error.message); }
     finally { setCleaning(false); }
   }
@@ -102,15 +93,19 @@ export default function AdminAuditLog() {
             <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}
         </select>
-        <span className="admin-audit-count">
+        {data && <span className="admin-audit-count">
           {total} {total === 1 ? 'entry' : 'entries'}
-        </span>
+        </span>}
       </div>
 
       {/* Log entries */}
-      {loading && entries.length === 0 && <p className="admin-empty">Loading...</p>}
+      {loading && <p className="admin-empty">Loading...</p>}
+      {error && <div role="alert">Could not load audit log. {error}{' '}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={refresh}>Retry</button>
+        {page > 1 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPage(page - 1)}>Previous</button>}
+      </div>}
 
-      {!loading && entries.length === 0 && <p className="admin-empty">No audit log entries.</p>}
+      {data && entries.length === 0 && <p className="admin-empty">No audit log entries.</p>}
 
       {entries.length > 0 && (
         <ul className="admin-audit-list">

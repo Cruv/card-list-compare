@@ -6,7 +6,7 @@ import { getJwtSecret } from '../lib/jwtSecret.js';
 // Short-TTL cache to avoid redundant DB queries on multi-request page loads.
 // A single page load can trigger 5-10 authenticated API calls within milliseconds —
 // caching for 5 seconds eliminates all but the first DB hit.
-const authCache = new Map(); // userId -> { suspended, passwordChangedAt, cachedAt }
+const authCache = new Map(); // userId -> current account state
 const AUTH_CACHE_TTL = 5000; // 5 seconds
 
 /**
@@ -27,7 +27,7 @@ export function invalidateAllAuthCache() {
 
 export function createToken(user) {
   return jwt.sign(
-    { userId: user.id, username: user.username, isAdmin: !!user.is_admin },
+    { userId: user.id, username: user.username, isAdmin: !!user.is_admin, sessionVersion: user.session_version ?? 0 },
     getJwtSecret(),
     { expiresIn: '7d', jwtid: randomUUID() }
   );
@@ -48,24 +48,26 @@ export function requireAuth(req, res, next) {
     const now = Date.now();
     let authInfo = authCache.get(payload.userId);
     if (!authInfo || now - authInfo.cachedAt > AUTH_CACHE_TTL) {
-      const dbUser = get('SELECT suspended, password_changed_at FROM users WHERE id = ?', [payload.userId]);
+      const dbUser = get('SELECT suspended, password_changed_at, session_version FROM users WHERE id = ?', [payload.userId]);
       if (!dbUser) {
         authCache.delete(payload.userId);
         return res.status(401).json({ error: 'User not found', code: 'SESSION_INVALID' });
       }
-      authInfo = { suspended: dbUser.suspended, passwordChangedAt: dbUser.password_changed_at, cachedAt: now };
+      authInfo = { suspended: dbUser.suspended, passwordChangedAt: dbUser.password_changed_at, sessionVersion: dbUser.session_version, cachedAt: now };
       authCache.set(payload.userId, authInfo);
     }
 
     if (authInfo.suspended) {
       return res.status(403).json({ error: 'Account suspended' });
     }
-    // Invalidate sessions issued before password change
-    if (authInfo.passwordChangedAt) {
-      const changedAtSeconds = Math.floor(new Date(authInfo.passwordChangedAt + 'Z').getTime() / 1000);
-      if (payload.iat < changedAtSeconds) {
-        return res.status(401).json({ error: 'Session invalidated — please log in again', code: 'SESSION_INVALID' });
-      }
+    // Older tokens have no version. Honor their historical UTC cutoff only
+    // until the first revocation after migration.
+    const legacy = payload.sessionVersion === undefined;
+    const legacyCutoff = legacy && authInfo.passwordChangedAt
+      ? Math.floor(Date.parse(authInfo.passwordChangedAt + 'Z') / 1000) : null;
+    if ((legacy ? 0 : payload.sessionVersion) !== authInfo.sessionVersion ||
+        (legacyCutoff !== null && !(payload.iat > legacyCutoff))) {
+      return res.status(401).json({ error: 'Session invalidated — please log in again', code: 'SESSION_INVALID' });
     }
 
     next();

@@ -277,6 +277,21 @@ describe('snapshot price refreshes', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it('records a complete zero price when the latest saved version is genuinely empty', async () => {
+    const id = snapshot('');
+    db.run('UPDATE tracked_decks SET last_known_price = 30, last_known_budget_price = 20 WHERE id = 1');
+    const lookup = vi.fn();
+    fakeScryfall(lookup);
+    const response = await request('/api/decks/1/prices');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ snapshotId: id, totalPrice: 0, budgetPrice: 0, previousPrice: 30, cards: [] });
+    expect(db.get('SELECT snapshot_price, snapshot_budget_price FROM deck_snapshots WHERE id = ?', [id]))
+      .toEqual({ snapshot_price: 0, snapshot_budget_price: 0 });
+    expect(db.get('SELECT last_known_price, last_known_budget_price FROM tracked_decks WHERE id = 1'))
+      .toEqual({ last_known_price: 0, last_known_budget_price: 0 });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it('records a delayed result on the priced snapshot without changing the current deck price', async () => {
     const older = snapshot('1 Lightning Bolt');
     db.run('UPDATE tracked_decks SET last_known_price = 30, last_known_budget_price = 20 WHERE id = 1');

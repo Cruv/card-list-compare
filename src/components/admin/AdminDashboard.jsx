@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect } from 'react';
+import useRemoteRead from '../../hooks/useRemoteRead';
+import AdminReadError from './AdminReadError';
 import { getAdminStats, getAdminAuditLog } from '../../lib/api';
-import { toast } from '../Toast';
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -32,34 +33,23 @@ function timeAgo(iso) {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-export default function AdminDashboard() {
-  const [stats, setStats] = useState(null);
-  const [recentAudit, setRecentAudit] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const intervalRef = useRef(null);
+const readRecentAudit = signal => getAdminAuditLog({ limit: 5 }, signal);
 
-  function loadData() {
-    setLoading(true);
-    Promise.all([
-      getAdminStats(),
-      getAdminAuditLog({ limit: 5 }),
-    ])
-      .then(([statsData, auditData]) => {
-        setStats(statsData);
-        setRecentAudit(auditData.entries || []);
-      })
-      .catch(() => toast.error('Failed to load dashboard data'))
-      .finally(() => setLoading(false));
-  }
+export default function AdminDashboard() {
+  const { data: stats, loading: statsLoading, error: statsError, refresh: refreshStats } = useRemoteRead(getAdminStats);
+  const { data: audit, loading: auditLoading, error: auditError, refresh: refreshAudit } = useRemoteRead(readRecentAudit);
+  const recentAudit = audit?.entries ?? [];
+  const loading = statsLoading || auditLoading;
+  const loadData = useCallback(() => {
+    refreshStats();
+    refreshAudit();
+  }, [refreshStats, refreshAudit]);
 
   useEffect(() => {
-    loadData();
-    // Auto-refresh stats every 60 seconds
-    intervalRef.current = setInterval(loadData, 60000);
-    return () => clearInterval(intervalRef.current);
-  }, []);
-
-  if (loading && !stats) return <p className="admin-empty">Loading...</p>;
+    if (loading) return;
+    const timer = setTimeout(loadData, 60000);
+    return () => clearTimeout(timer);
+  }, [loadData, loading]);
 
   return (
     <div>
@@ -75,6 +65,7 @@ export default function AdminDashboard() {
         </button>
       </div>
 
+      {statsError && <AdminReadError label="dashboard statistics" error={statsError} retry={refreshStats} />}
       {stats && (
         <div className="admin-stats-grid">
           <div className="admin-stat-card">
@@ -120,6 +111,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      {auditError && <AdminReadError label="recent activity" error={auditError} retry={refreshAudit} />}
       {recentAudit.length > 0 && (
         <div>
           <h4 className="admin-subsection-title">

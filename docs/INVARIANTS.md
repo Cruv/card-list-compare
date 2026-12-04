@@ -56,8 +56,8 @@ losing user data.
 ## 2. Card-line regex is single-sourced — never fork it
 
 `CARD_LINE_PATTERN` in `src/lib/constants.js` (= `LINE_PATTERNS` first entry) is
-the only card-line regex. `server/lib/enrichDeckText.js` imports it and indexes
-groups directly (`cn = m[4] || m[5]`, `foil = m[6]`). Two past forks both caused
+the only card-line regex. `server/lib/enrichDeckText.js` uses it to identify ordinary
+card lines and gets their printing fields from the parser. Two past forks both caused
 real bugs (collection import corruption, fixed v2.40.1; enrichment drift,
 unified v2.40.2). Enforced by the single-source and behavior-pin tests in
 `src/lib/invariants.test.js`; format spec in [DECK_TEXT_FORMAT.md](DECK_TEXT_FORMAT.md).
@@ -116,20 +116,15 @@ results aliased back to every original `//` name that mapped there.
 
 ## 6. Enrichment carry-forward (server)
 
-`server/lib/enrichDeckText.js` rebuilds snapshot text line-by-line:
-keep lines that already have full metadata → else apply the previous snapshot's
-metadata via `buildMetadataLookup` (which stores an **ordered array of printings
-per name**) → else Scryfall → else pass through unchanged (enrichment is
-non-fatal by design).
+`server/lib/enrichDeckText.js` fills missing metadata on ordinary card lines. The exporter
+and enrichment share `buildMetadataLookup`, which reserves explicit destination copies
+and consumes the remaining saved printings in order across both boards. Additional copies
+use the first allocated artwork or the first saved printing when all have been used.
 
-- Multi-printing expansion distributes a new quantity across the previous
-  printings in stored order, remainder to the first printing. It assumes
-  `buildMetadataLookup` preserves the previous snapshot's line order — don't
-  sort or dedupe it.
-- Foil merges as `lineIsFoil || printing.isFoil` in the single-printing case;
-  multi-printing expansion uses each stored printing's own foil status (an
-  incoming line's `*F*` is dropped there — known quirk, not an accident to fix
-  in passing).
+A set-only line can receive a collector number from that set. An explicit foil marker
+applies to every copy on its row. If no eligible saved printing or Scryfall result is
+available, the original row survives. Ignored sections, decorated rows and their line
+endings retain their original text.
 
 ## 7. `archidektToText()` is mirrored client/server
 
@@ -148,11 +143,11 @@ including dynamic imports and transitive dependencies — by the COPY-closure te
 
 In `server/middleware/auth.js`:
 
-- Session invalidation is stateless: `requireAuth` rejects JWTs whose `iat`
-  predates the user's `password_changed_at`. That timestamp is stored without a
-  timezone and **must be parsed with a `+ 'Z'` UTC suffix** — dropping the `Z`
-  shifts the comparison by the server's UTC offset and either kills every
-  session or none.
+- Each login token carries the account's durable `session_version`. Password changes,
+  administrator resets, force-logout and suspension changes advance it. The token and
+  account versions must match on each authenticated request.
+- A pre-upgrade token can authenticate at version zero when its issue time is strictly
+  after any historical `password_changed_at`. Parse that SQLite timestamp as UTC.
 - Auth state (suspension, password-changed) is cached for ~5 seconds to avoid a
   DB hit per request. After changing a user's password or suspension, call
   `invalidateAuthCache(userId)` — or `invalidateAllAuthCache()` after bulk
@@ -257,8 +252,8 @@ Why things are the way they are — context for changes, not rules.
 5. **Archidekt text export mimics Archidekt's native format**
    (`1x Name (set) cn *F* [Commander{top}]`) because Archidekt only supports
    text paste — there is no CSV import.
-6. **Session invalidation via `password_changed_at`,** not a token blacklist —
-   stateless, survives restarts, one indexed column.
+6. **Session invalidation via an account revision** survives restarts and distinguishes
+   changes in the same second.
 7. **Account lockout state is in the DB,** not the rate limiter — survives
    restarts, works across instances.
 8. **Denormalized audit log** stores admin/target usernames at write time so

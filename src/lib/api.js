@@ -147,8 +147,8 @@ export const updateDeckAutoRefresh = (deckId, autoRefreshHours) =>
 
 export const getDeckRecommendations = (deckId) => apiFetch(`/decks/${deckId}/recommendations`);
 
-export const getNotificationHistory = (page = 1, limit = 20) =>
-  apiFetch(`/decks/notifications/history?page=${page}&limit=${limit}`);
+export const getNotificationHistory = (page = 1, limit = 20, signal) =>
+  apiFetch(`/decks/notifications/history?page=${page}&limit=${limit}`, { signal });
 
 // Snapshots
 export const getDeckSnapshots = (deckId) =>
@@ -279,9 +279,9 @@ export const getRegistrationStatus = () => apiFetch('/auth/registration-status')
 export const getAppSettings = () => apiFetch('/auth/app-settings');
 
 // Admin
-export const getAdminStats = () => apiFetch('/admin/stats');
+export const getAdminStats = signal => apiFetch('/admin/stats', { signal });
 
-export const getAdminUsers = ({ search, sort, order, page, limit } = {}) => {
+export const getAdminUsers = ({ search, sort, order, page, limit } = {}, signal) => {
   const params = new URLSearchParams();
   if (search) params.set('search', search);
   if (sort) params.set('sort', sort);
@@ -289,7 +289,7 @@ export const getAdminUsers = ({ search, sort, order, page, limit } = {}) => {
   if (page) params.set('page', String(page));
   if (limit) params.set('limit', String(limit));
   const qs = params.toString();
-  return apiFetch(`/admin/users${qs ? `?${qs}` : ''}`);
+  return apiFetch(`/admin/users${qs ? `?${qs}` : ''}`, { signal });
 };
 
 export const adminResetPassword = (userId, newPassword) =>
@@ -319,12 +319,12 @@ export const adminUnlockUser = (userId) =>
 export const adminToggleInvite = (userId) =>
   apiFetch(`/admin/users/${userId}/toggle-invite`, { method: 'PATCH' });
 
-export const getAdminInvites = () => apiFetch('/admin/invites');
+export const getAdminInvites = signal => apiFetch('/admin/invites', { signal });
 
 export const adminDeleteInvite = (id) =>
   apiFetch(`/admin/invites/${id}`, { method: 'DELETE' });
 
-export const getAdminSettings = () => apiFetch('/admin/settings');
+export const getAdminSettings = signal => apiFetch('/admin/settings', { signal });
 
 export const updateAdminSetting = (key, value) =>
   apiFetch(`/admin/settings/${key}`, {
@@ -332,18 +332,18 @@ export const updateAdminSetting = (key, value) =>
     body: JSON.stringify({ value }),
   });
 
-export const getAdminShares = () => apiFetch('/admin/shares');
+export const getAdminShares = signal => apiFetch('/admin/shares', { signal });
 
 export const adminDeleteShare = (shareId) =>
   apiFetch(`/admin/shares/${shareId}`, { method: 'DELETE' });
 
-export const getAdminAuditLog = ({ page, limit, action } = {}) => {
+export const getAdminAuditLog = ({ page, limit, action } = {}, signal) => {
   const params = new URLSearchParams();
   if (page) params.set('page', String(page));
   if (limit) params.set('limit', String(limit));
   if (action) params.set('action', action);
   const qs = params.toString();
-  return apiFetch(`/admin/audit-log${qs ? `?${qs}` : ''}`);
+  return apiFetch(`/admin/audit-log${qs ? `?${qs}` : ''}`, { signal });
 };
 
 export async function downloadBackup() {

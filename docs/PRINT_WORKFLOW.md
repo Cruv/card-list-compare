@@ -77,7 +77,8 @@ Choose **Add tokens** to browse tokens linked to your cards on Scryfall or searc
 by token name. Select multiple printings with checkboxes or choose **Select all shown**.
 Each starts at one copy, with an optional quantity adjustment. **Print tokens
 double-sided** starts checked. The picker pairs different selected tokens on one
-card and shows the front, back and physical copy count. A factory double-sided
+card and shows the front, back and physical copy count. Up to 500 selected token faces
+can fit on 250 cards. Adding a paired or front-only copy keeps the backs on existing copies. A factory double-sided
 printing starts with its original two faces. If a selected token has no match,
 the picker can use another distinct related or shown token. The pairing review
 lets you swap faces or choose a different back. Uncheck the option for front-only copies.
@@ -731,8 +732,10 @@ Ready and terminal artifacts expire after seven days; queued, active, uncertain 
 refeed-waiting, paper-reset and saved-back batches are protected without a waiting-time limit. Default retained-job storage is 10 GiB, configurable
 with `PRINT_STORAGE_MAX_MB`; preparation reserves 5 GiB for the retained job plus temporary
 sheet images and PDF parts. Remove old PDFs if that working space is unavailable. The manifest
-and event history remain after artifact expiry. Account deletion purges its jobs and files,
-but requires active physical submissions to be reconciled first.
+and event history remain after artifact expiry. Resolve active station claims, requested back packets and physical submissions
+before deleting an account. CLC commits account, job and receipt deletion together,
+then removes the batch files and retained artwork. An interrupted file cleanup resumes
+at startup or during the next retention check.
 
 User endpoints under `/api/decks/:deckId` include `POST print-plan`, `POST/GET print-jobs`,
 job status, `/queue`, `/cancel`, `/manifest` and `/artifacts/:artifactId`.

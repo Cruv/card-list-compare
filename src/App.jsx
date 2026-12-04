@@ -31,10 +31,11 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.74.0';
+const APP_VERSION = '2.74.1';
 const WHATS_NEW = [
-  'Print different tokens on the front and back of one card',
-  'Use automatic token pairs, or swap sides and choose your own backs',
+  'Add up to 250 paired token cards and keep the backs on copies already in your list',
+  'Keep your chosen printings and foil finishes when updating a deck',
+  'See artwork progress across the whole batch and stop a canceled download promptly',
 ];
 
 function getResetToken() {
