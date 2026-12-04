@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import express from 'express';
+import { printCardKey } from '../../src/lib/printSelection.js';
 
 const fixtures = vi.hoisted(() => ({ render: vi.fn(), liveArtwork: vi.fn(), lookup: vi.fn(), recover: vi.fn() }));
 vi.mock('../lib/printGenerator.js', async original => ({ ...await original(), generatePrintPdfs: fixtures.render,
@@ -236,6 +237,48 @@ describe('alternate layout from immutable print receipts', () => {
     const nested = await review({ api: nestedApi }, letter);
     const child = await post(nestedApi, { ...letter, expectedPlanHash: nested.plan.planHash, idempotencyKey: randomUUID() });
     expect(await child.json()).toMatchObject({ job: { alternateLayoutOf: { id: job.id, manifestSha256: ready.manifestSha256 }, confirmationJobId: original.id } });
+  });
+
+  it('regenerates a deck token batch with its frozen faces and without an inventory confirmation target', async () => {
+    db.run("INSERT INTO deck_snapshots(tracked_deck_id, deck_text) VALUES (1,'1 Counterspell (ICE) [64]')");
+    const treasure = { displayName: 'Treasure', setCode: 'TMKM', collectorNumber: '8' };
+    const scryfallId = '6b004776-7633-4d3d-a59f-17bf1fa9d533';
+    const body = { mode: 'tokens', targetSnapshotId: 1, additionalCardText: '1 Treasure (TMKM) [8]',
+      printingOverrides: [{ selectionKey: printCardKey(treasure), scryfallId, tokenSides: 'both' }] };
+    fixtures.lookup.mockImplementation(async cards => cards.map(card => ({ ...card, scryfallId, isPaperToken: true,
+      layout: 'token', isDFC: false, faceNames: [card.displayName], imageUrls: { front: 'https://cards.scryfall.io/token.png' }, lookupFailures: [] })));
+    fixtures.liveArtwork.mockImplementationOnce(async (plan, jobPath) => {
+      const bytes = png(90), sha256 = digest(bytes), fileName = `images/${sha256}.png`, path = join(jobPath, fileName);
+      mkdirSync(join(jobPath, 'images'), { recursive: true });
+      writeFileSync(path, bytes);
+      const art = { source: 'scryfall', identifier: scryfallId, path, fileName, sha256, format: 'png', size: bytes.length };
+      expect(plan.doubleFacedCopies).toBe(1);
+      return [{ ...treasure, id: 'copy-1', scryfallId, front: { ...art, face: 'front' }, back: { ...art, face: 'back' } }];
+    });
+    const preview = await post('/api/decks/1/print-plan', body);
+    expect(preview.status).toBe(200);
+    const { plan } = await preview.json();
+    const originalReply = await post('/api/decks/1/print-jobs', { ...body, idempotencyKey: randomUUID(), expectedPlanHash: plan.planHash });
+    expect(originalReply.status).toBe(202);
+    const { job: original } = await originalReply.json();
+    await queue.processNextPrintJob();
+    const manifest = queue.ownedPrintManifest(1, 1, original.id);
+    const originalRow = rowFor(original.id);
+
+    const api = `/api/decks/1/print-jobs/${original.id}/alternate-layout`;
+    expect((await post(`${api}/preview`, dahle, 'Bearer owner-2')).status).toBe(404);
+    const read = await review({ api }, dahle);
+    expect(read.plan).toMatchObject({ mode: 'tokens', totalCopies: 1, doubleFacedCopies: 1 });
+    expect(read.plan).not.toHaveProperty('confirmationJobId');
+    const recreated = await post(api, { ...dahle, idempotencyKey: randomUUID(), expectedPlanHash: read.plan.planHash });
+    expect(recreated.status).toBe(202);
+    const { job } = await recreated.json();
+    expect(job).toMatchObject({ mode: 'tokens', alternateLayoutOf: { id: original.id } });
+    expect(job).not.toHaveProperty('confirmationJobId');
+    await queue.processNextPrintJob();
+    expect(queue.ownedPrintManifest(1, 1, job.id).copies).toEqual(manifest.copies);
+    expect(rowFor(original.id)).toEqual(originalRow);
+    expect(fixtures.liveArtwork).toHaveBeenCalledTimes(1);
   });
 
   it('preserves the source and fails generation if a verified paired face disappears after the review', async () => {

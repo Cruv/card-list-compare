@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## Bulk token printing and Dahle guide defaults
+
+- v2.73.0 starts at `34f3c41`. The token picker selects multiple exact printings with one copy each, keeps selections across search results, and starts with double-sided printing. Single-faced tokens repeat the same artwork on the back. Two-faced tokens keep their matching faces.
+- Saved decks offer **Tokens only** under **What to print**. The workflow uses the chosen snapshot to find related tokens, keeps its own review selections, and records the batch under the deck without publishing inventory or advancing the paper marker. Dahle guides start checked in fresh reviews, regenerations and proofs. Existing creation retries preserve the original guide setting.
+- Disposable Chrome checked bulk selection, a front-only opt-out, tracked tokens-only review and retry, ordinary review isolation, and marked and plain Dahle proof and batch recovery. The real PDF worker rendered a repeated token face and a genuinely paired token with the expected artwork bytes. Physical printing was outside verification.
+
 ## Archidekt lineup updates and version restore
 
 - v2.70.0 starts from `a1aadda`. A changed Archidekt lineup saves a new version automatically. Saved printings and finishes carry forward for retained copies. New copies use their incoming printing. Rechecking the same lineup keeps the current digital version.

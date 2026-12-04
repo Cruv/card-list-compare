@@ -140,7 +140,8 @@ export function formatPrintJob(row, station = false) {
     source: publicPlan.source, target: publicPlan.target,
     ...(plan.list ? { list: publicPlan.list } : {}),
     ...(plan.comparison ? { comparison: publicPlan.comparison } : {}),
-    ...(row.source_job_id ? { alternateLayoutOf: alternateLayoutOf(row, plan), confirmationJobId: plan.confirmationJobId || row.source_job_id } : {}),
+    ...(row.source_job_id ? { alternateLayoutOf: alternateLayoutOf(row, plan),
+      ...(plan.mode !== 'tokens' ? { confirmationJobId: plan.confirmationJobId || row.source_job_id } : {}) } : {}),
     ...(plan.sheetPacking ? { sheetPacking: plan.sheetPacking, requiresMixedPrintSheets: true } : {}),
     createdAt: row.created_at, updatedAt: row.updated_at, expiresAt: row.expires_at,
     queueOnReady: !!row.queue_requested, error: row.error, proxyStagingError: row.proxy_staging_error || null, progress: parse(row.progress_json),
@@ -203,7 +204,7 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
   const concurrent = replayPrintRequest(userId, requestKey, requestHash);
   if (concurrent) return concurrent;
   if (plan.planHash !== request.expectedPlanHash) throw printError('Snapshots or artwork changed after preview. Review a fresh plan.', 409);
-  if (!plan.totalCopies) throw printError('This comparison has no copies to print');
+  if (!plan.totalCopies) throw printError(plan.mode === 'tokens' ? 'Select tokens to print first' : 'This comparison has no copies to print');
   if (!plan.readyToGenerate) throw printError(`Review the missing or unsupported artwork before generating: ${plan.resolvedCards.filter(card => card.errors.length).map(card => `${card.displayName}: ${card.errors.join('; ')}`).join(', ')}`);
   if (request.queueOnReady) {
     assertStationLayout(plan);
@@ -242,8 +243,9 @@ function buildAlternateLayout(source, selection) {
   const plan = { ...frozenCards, paperSize, ...(printPreset ? { printPreset } : {}), ...printOptions,
     ...(ordinaryCopies && doubleFacedCopies ? { sheetPacking: DOUBLE_FACED_FIRST } : {}),
     totalCopies: manifest.copies.length, ordinaryCopies, doubleFacedCopies, readyToGenerate: true, targetRecipeId: recipeId,
-    sourceManifestSha256: source.manifest_sha256, confirmationJobId: source.source_job_id
-      ? manifest.plan.confirmationJobId || source.source_job_id : source.id, planHash };
+    sourceManifestSha256: source.manifest_sha256,
+    ...(frozenCards.mode !== 'tokens' ? { confirmationJobId: source.source_job_id
+      ? manifest.plan.confirmationJobId || source.source_job_id : source.id } : {}), planHash };
   const capacity = PRINT_PRESETS[printPreset]?.cardsPerSheet ?? PRINT_RECIPES[paperSize].cardsPerSheet;
   // Mixed sheets fill unused back-packet positions with ordinary fronts.
   return { plan, layout: { frontSheets: Math.ceil(plan.totalCopies / capacity), backSheets: Math.ceil(doubleFacedCopies / capacity) } };
@@ -502,7 +504,7 @@ export async function processNextPrintJob() {
       retentionExpiry(), now(),
       row.queue_requested && !queued ? 'PDF ready; household printing authorization is no longer available' : null, row.id] },
     ...(queued ? [queuedPrintNotificationStatement(row, queuedAt)] : [])]);
-    if (!row.source_job_id && get("SELECT name FROM sqlite_master WHERE type='table' AND name='manasync_pending_proxy_plans'")) {
+    if (plan.mode !== 'tokens' && !row.source_job_id && get("SELECT name FROM sqlite_master WHERE type='table' AND name='manasync_pending_proxy_plans'")) {
       void import('./pendingProxyPlans.js').then(async bridge => {
         await bridge.stagePreparedPrintJob(row.user_id,row.id);
         await bridge.processPendingProxyPlans();

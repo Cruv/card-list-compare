@@ -229,6 +229,14 @@ describe('durable print creation recovery', () => {
     expect(printPaperRequest('letter', { [flag]: true })).not.toHaveProperty(flag);
     expect(printPaperRequest(DAHLE_A4_PRESET)).not.toHaveProperty(flag);
   });
+  it('recovers a tokens-only request with its exact snapshot, printing and side preference', () => {
+    const read = value => loadPrintCreationIntent({ getItem: () => JSON.stringify(value) }, 'key');
+    const printing = { selectionKey: '["goblin","tmh3","8"]', scryfallId: '12345678-1234-1234-1234-123456789abc', tokenSides: 'both' };
+    const tokens = { ...request, mode: 'tokens', artSource: 'scryfall', additionalCardText: '1 Goblin (tmh3) [8]', printingOverrides: [printing] };
+    expect(read(tokens)).toMatchObject(tokens);
+    expect(read({ ...tokens, printingOverrides: [{ ...printing, tokenSides: 'invalid' }] })).toBeNull();
+    expect(read({ ...tokens, additionalCardText: '' })).toBeNull();
+  });
   it('retains intent when transport or authorization can prevent an accepted receipt from being read', () => {
     for (const error of [new Error('offline'), { status: 401 }, { status: 403 }, { status: 408 }, { status: 429 }, { status: 500 }, { status: 503 }]) {
       expect(rejectedPrintCreation(error)).toBe(false);
@@ -363,11 +371,12 @@ describe('standalone print drafts', () => {
     expect(loadStandalonePrintDraft({ getItem: () => JSON.stringify(value) }, 'key')).toEqual(value);
     expect(loadStandalonePrintDraft({ getItem: () => JSON.stringify({ ...value, comparison: { mode: 'full', beforeText: null } }) }, 'key')).toBeNull();
   });
-  it('keeps rounded Dahle guides in standalone draft recovery and leaves older drafts unmarked', () => {
+  it('keeps an explicit Dahle guide choice in draft recovery', () => {
     const read = value => loadStandalonePrintDraft({ getItem: () => JSON.stringify(value) }, 'key');
     const marked = { ...draft, ...printPaperRequest(DAHLE_A4_PRESET, { dahleCutGuides: true }) };
     expect(marked.dahleCutGuides).toBe(true);
     expect(read(marked)).toEqual(marked);
+    expect(read({ ...marked, dahleCutGuides: false })).toEqual({ ...marked, dahleCutGuides: false });
     expect(read(draft)).not.toHaveProperty('dahleCutGuides');
     expect(read({ ...marked, printPreset: 'crowned-a4' })).toBeNull();
   });

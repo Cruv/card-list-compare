@@ -31,10 +31,11 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.72.0';
+const APP_VERSION = '2.73.0';
 const WHATS_NEW = [
-  'Add tokens to a print batch or make a tokens-only print list',
-  'Find tokens your cards make and choose the printing and quantity',
+  'Select multiple tokens in one pass and print them double-sided by default',
+  'Print just the tokens for a saved deck',
+  'Dahle strip cut lines and R3 corner guides start enabled',
 ];
 
 function getResetToken() {

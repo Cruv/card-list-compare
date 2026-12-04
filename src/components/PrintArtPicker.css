@@ -27,11 +27,16 @@
 .print-token-results-heading, .print-token-results nav { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
 .print-token-results-heading h3 { margin: 0; font-size: var(--fs-md); }
 .print-token-results p { overflow-wrap: anywhere; }
-.print-token-results .print-list-name { margin-top: 10px; }
+.print-token-bulk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.print-token-bulk-actions .btn { min-height: 44px; }
+.print-token-results .print-token-choice { margin-bottom: 8px; }
+.print-token-results .print-token-choice-selected { border-color: var(--accent); }
+.print-token-results .print-list-name { margin: 10px 0 0; }
 .print-token-selected { max-height: 20dvh; overflow-y: auto; margin-bottom: 8px; }
 .print-token-selected summary { cursor: pointer; }
 .print-token-selected ul { padding-left: 18px; font-size: var(--fs-sm); }
 .print-token-selected li { overflow-wrap: anywhere; }
+.print-token-picker footer .print-panel-check { margin-bottom: 8px; }
 .print-token-picker footer .btn { min-height: 44px; }
 @media (max-width: 560px) {
   .print-token-search { padding-inline: 16px; }

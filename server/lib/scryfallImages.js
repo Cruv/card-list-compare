@@ -149,6 +149,10 @@ export async function fetchCardImageUrls(cards, { allowIncomplete = false, inclu
           entry.oracleId = card.oracle_id || null;
           entry.layout = card.layout || null;
           entry.typeLine = card.type_line || null;
+          if (entry.tokenSides !== undefined) {
+            entry.isPaperToken = /\bToken\b/.test(entry.typeLine || '') && card.lang === 'en'
+              && card.digital !== true && Array.isArray(card.games) && card.games.includes('paper');
+          }
           if (includePrintingDetails) {
             entry.printingDetails = {
               setCode: card.set,

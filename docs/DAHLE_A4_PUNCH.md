@@ -74,7 +74,7 @@ card outline and R3 corners.
 ## Optional strip and punch guides
 
 Select **Include strip cut lines and R3 corner guides** in the Dahle print review,
-alternate layout review or one-sheet proof. The option starts off. Four thin
+alternate layout review or one-sheet proof. The option starts checked. Four thin
 lime lines mark the strip cuts. Each has a 0.28 mm lime stroke and a 0.44 mm
 dark outline, with a uniform width through the artwork and the side margins.
 The lines extend to within 3.2 mm of both side edges.
