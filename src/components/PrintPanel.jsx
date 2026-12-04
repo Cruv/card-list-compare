@@ -4,6 +4,9 @@ import { previewPrintPlan, savePrintArtToDeck, createPrintJob, getPrintJobs, get
 import DeckInput from './DeckInput';
 import PrintPaperProof from './PrintPaperProof';
 import PrintArtPicker from './PrintArtPicker';
+import PrintTokenPicker from './PrintTokenPicker';
+import { addPrintTokens, printTokenSourceCards } from '../lib/printTokenSelection';
+import { printCardKey } from '../lib/printSelection';
 import PrintBatchSwaps from './PrintBatchSwaps';
 import PrintFoilProfileSelect from './PrintFoilProfileSelect';
 import PrintRegenerationDialog from './PrintRegenerationDialog';
@@ -102,11 +105,13 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   const [includeSideboard, setIncludeSideboard] = useState(standalone ? storedRequest?.includeSideboard ?? storedDraft?.includeSideboard ?? false : false);
   const [replacePrintings, setReplacePrintings] = useState(storedRequest?.replacePrintings ?? storedDraft?.replacePrintings ?? false);
   const [excludeBasicLands, setExcludeBasicLands] = useState(storedRequest ? storedRequest.excludeBasicLands ?? false : storedDraft?.excludeBasicLands ?? true);
+  const extraTextOnFocus = useRef(null);
   const [additionalCardText, setAdditionalCardText] = useState(storedRequest?.additionalCardText ?? storedDraft?.additionalCardText ?? '');
   const [excludedCards, setExcludedCards] = useState(storedRequest?.excludedCards ?? storedDraft?.excludedCards ?? []);
   const [removedCards, setRemovedCards] = useState(storedDraft?.removedCards ?? []);
   const [printingOverrides, setPrintingOverrides] = useState(storedRequest?.printingOverrides ?? storedDraft?.printingOverrides ?? []);
   const [selectedArtCard, setSelectedArtCard] = useState(null);
+  const [tokenPicker, setTokenPicker] = useState(null);
   const [pendingArt, setPendingArt] = useState([]);
   const [deckArtConflict, setDeckArtConflict] = useState(false);
   const [plan, setPlan] = useState(null);
@@ -321,7 +326,11 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     if (!keepReview) {
       setExcludedCards([]);
       setRemovedCards([]);
-      setPrintingOverrides([]);
+      setPrintingOverrides(previous => {
+        if (!previous.length) return previous;
+        const extraKeys = new Set(printTokenSourceCards(additionalCardText, true).map(printCardKey));
+        return previous.filter(item => extraKeys.has(item.selectionKey));
+      });
       setPendingArt([]);
       setDeckArtConflict(false);
     }
@@ -381,6 +390,44 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     if (requestRef.current || busy) return;
     change(setPrintingOverrides, printingOverrides.filter(item => item.selectionKey !== card.selectionKey), true);
     setPendingArt(previous => previous.filter(item => item.selectionKey !== card.selectionKey));
+  }
+
+  function openTokens() {
+    if (busy || requestRef.current) return;
+    let source;
+    if (!editingSource && plan?.resolvedCards?.length) {
+      source = { cards: plan.resolvedCards };
+    } else if (standalone) {
+      source = cardText.trim() ? { text: cardText, includeSideboard } : null;
+    } else {
+      const snapshotId = target === 'latest' ? snapshots[0]?.id : Number(target);
+      source = snapshotId ? { deckId, snapshotId, includeSideboard } : null;
+    }
+    setTokenPicker({ source });
+  }
+
+  function includeTokens(choices) {
+    if (busy || requestRef.current) return;
+    const seedList = standalone && !comparison && !cardText.trim();
+    const updated = addPrintTokens(seedList ? cardText : additionalCardText, choices, printingOverrides, pendingArt);
+    change(seedList ? setCardText : setAdditionalCardText, updated.text, true);
+    setPrintingOverrides(updated.printingOverrides);
+    setTokenPicker(null);
+    const count = choices.reduce((sum, { quantity }) => sum + quantity, 0);
+    setNotice(`${count} ${count === 1 ? 'token copy' : 'token copies'} added to ${seedList ? 'Cards to print' : 'Extra cards'}.`);
+  }
+
+  function finishExtraEdit(text) {
+    const original = extraTextOnFocus.current;
+    extraTextOnFocus.current = null;
+    if (requestRef.current || original == null || original === text) return;
+    const oldExtras = new Set(printTokenSourceCards(original, true).map(printCardKey));
+    const retained = new Set([...printTokenSourceCards(text, true).map(printCardKey),
+      ...[...(plan?.cards || []), ...(plan?.removedCards || []), ...(plan?.excludedBasicLands || [])]
+        .filter(card => card.baseQuantity > 0).map(card => card.selectionKey)]);
+    const keep = item => !oldExtras.has(item.selectionKey) || retained.has(item.selectionKey);
+    setPrintingOverrides(previous => previous.filter(keep));
+    setPendingArt(previous => previous.filter(keep));
   }
 
   function removeCard(card) {
@@ -671,6 +718,16 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     </article>;
   }
 
+  const extraCardsEditor = <details className="print-add-cards">
+    <summary>Add extra cards{additionalCardText ? ' · included' : ''}</summary>
+    <label className="print-list-name">Extra cards<textarea aria-label="Extra cards to print" value={additionalCardText}
+      maxLength={100000} rows={4} placeholder={'1 Lightning Bolt\n2 Sol Ring'} disabled={busy || creationPending}
+      onFocus={event => { extraTextOnFocus.current = event.target.value; }}
+      onChange={event => change(setAdditionalCardText, event.target.value, true)}
+      onBlur={event => finishExtraEdit(event.target.value)} /></label>
+    <p className="print-panel-meta">Added only to this batch. Edit these lines to remove extra copies.{artSource === 'saved-mpc' && ' Choose Scryfall art for extras without saved MPC art. Tokens from Add tokens use their selected printing.'}</p>
+  </details>;
+
   const options = <div className="print-choice-options">
     <label className="print-panel-check"><input type="checkbox" checked={excludeBasicLands} disabled={busy || creationPending} onChange={e => change(setExcludeBasicLands, e.target.checked, true)} />Exclude basic lands</label>
     <label className="print-panel-check"><input type="checkbox" checked={includeSideboard} disabled={busy || creationPending} onChange={e => change(setIncludeSideboard, e.target.checked, true)} />Include sideboard</label>
@@ -728,6 +785,8 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
         <label>Artwork<select value={artSource} disabled={busy} onChange={e => change(setArtSource, e.target.value, true)}><option value="scryfall">Scryfall — snapshot printings</option><option value="saved-mpc">Saved MPC artwork</option></select></label>
       </div>}
       {options}
+      {additionalCardText && extraCardsEditor}
+      <button className="btn btn-secondary btn-sm" type="button" disabled={busy || creationPending} onClick={openTokens}>Add tokens</button>
       {artSource === 'saved-mpc' && <p className="print-panel-meta">Every face needs saved MPC art. Missing choices stop the batch.</p>}
       <div className="print-panel-actions"><button className="btn btn-primary" type="submit" disabled={busy || foilProfileUnavailable || (standalone ? !cardText.trim() || cardText.length > 100000 : !snapshots.length) || (mode === 'changes' && !baseline)}>{busy ? 'Checking artwork…' : 'Review print list'}</button>{plan && <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => setEditingSource(false)}>Back to review</button>}</div>
       {standalone && previousDraft?.cardText?.trim() && <details><summary>Previous draft</summary><p>{previousDraft.listName || 'Unnamed print list'} is saved in this browser.</p><button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => switchDraft(previousDraft)}>Restore previous draft</button></details>}
@@ -751,7 +810,8 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
           : 'Use Review updated list to see the latest artwork and counts.'}</p>
         {!!unavailableArtChoices.length && <p>Artwork choices are unavailable for {unavailableArtChoices.map(choice => choice.displayName).join(', ')}. <button type="button" className="print-text-button" disabled={busy || creationPending} onClick={() => change(setPendingArt, pendingArt.filter(choice => !choice.unavailable), true)}>Discard unavailable choices</button></p>}
       </div>}
-      <details className="print-review-edit"><summary>Edit selection{additionalCardText ? ' · extras added' : ''}{removedCards.length ? ` · ${removedCards.length} removed` : ''}</summary><div className="print-review-tools"><details className="print-add-cards"><summary>Add extra cards{additionalCardText ? ' · included' : ''}</summary><label className="print-list-name">Extra cards<textarea aria-label="Extra cards to print" value={additionalCardText} maxLength={100000} rows={4} placeholder={'1 Lightning Bolt\n2 Sol Ring'} disabled={busy || creationPending} onChange={event => change(setAdditionalCardText, event.target.value, true)} /></label><p className="print-panel-meta">Added only to this batch. Edit these lines to remove extra copies.{artSource === 'saved-mpc' && ' Extra cards also need saved MPC art, or switch the whole batch to Scryfall.'}</p></details>
+      <button className="btn btn-secondary btn-sm" type="button" disabled={busy || creationPending} onClick={openTokens}>Add tokens</button>
+      <details className="print-review-edit"><summary>Edit selection{additionalCardText ? ' · extras added' : ''}{removedCards.length ? ` · ${removedCards.length} removed` : ''}</summary><div className="print-review-tools">{extraCardsEditor}
         <details><summary>Selection options{excludeBasicLands ? ' · basics excluded' : ''}{includeSideboard ? ' · sideboard included' : ''}</summary>{options}</details>
         {removedCards.length > 0 && <details className="print-list-removed"><summary>Removed cards ({removedCards.length})</summary><ul>{removedCards.map(card => <li key={card.key}><span>{card.quantity}× {card.name}</span><button type="button" className="btn btn-secondary btn-sm" disabled={busy || creationPending} onClick={() => restoreCard(card.key)}>Include again</button></li>)}</ul></details>}
       </div></details>
@@ -818,6 +878,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       <a href="#print-station">Open Printer</a>
     </details>
     {selectedArtCard && <PrintArtPicker card={selectedArtCard} currentScryfallId={selectedArtChoice?.scryfallId || printingOverrides.find(item => item.selectionKey === selectedArtCard.selectionKey)?.scryfallId || selectedArtCard.scryfallId} stagedSaveToDeck={selectedArtChoice?.saveToDeck} onChoose={pickArt} onClose={() => setSelectedArtCard(null)} canSaveToDeck={canSaveArtToDeck} disabled={busy || creationPending || newDeckVersionNeedsReview} />}
+    {tokenPicker && <PrintTokenPicker source={tokenPicker.source} onAdd={includeTokens} onClose={() => setTokenPicker(null)} />}
     {regeneratingJob && <PrintRegenerationDialog job={regeneratingJob} deckId={deckId} availablePaper={availablePaper} availableFoilProfiles={availableFoilProfiles} onClose={() => setRegeneratingJob(null)} onCreated={showRegeneratedJob} />}
   </div>;
 }

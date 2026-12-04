@@ -33,6 +33,7 @@ export function printPlanBridgeCards(plan, cardMap) {
   return (plan?.cards || []).map((entry, index) => ({
     key: `print-plan:${index}:${cardIdentityKey(entry)}`,
     quantity: entry.quantity,
+    ...(/\bToken\b/.test(plan.resolvedCards?.[index]?.typeLine) ? { isToken: true } : {}),
     card: { ...resolvedIdentity({
       name: entry.displayName, setCode: entry.setCode || '',
       collectorNumber: entry.collectorNumber || '',
@@ -44,17 +45,34 @@ export function printPlanBridgeCards(plan, cardMap) {
   }));
 }
 
-function matchedRows(card, rows) {
-  return rows.filter(row => (card.oracleId && row.key === card.oracleId)
-    || normalizeCardName(row.name) === normalizeCardName(card.name));
+// ManaSync's by=oracle rows use the lowercased card name when a lot has no Oracle ID.
+function inventoryOracle(row) {
+  return normalizedName(row.key) === normalizedName(row.name) ? null : row.key;
+}
+function indexOracleNames(cards, rows) {
+  const ids = new Map();
+  function record(name, oracleId) {
+    if (!oracleId) return;
+    const key = normalizeCardName(name);
+    if (!ids.has(key)) ids.set(key, oracleId);
+    else if (ids.get(key) !== oracleId) ids.set(key, null); // Multiple token identities can share a name.
+  }
+  for (const { card } of cards) record(card.name, card.oracleId);
+  for (const row of rows) record(row.name, inventoryOracle(row));
+  return ids;
 }
 /** One original in any printing covers unlimited proxy copies, across decks. */
-export function ownershipFor(card, rows, known) {
+export function ownershipFor(card, rows, known, { ids = indexOracleNames([{ card }], rows), isToken = false } = {}) {
   if (!known) return null;
-  const matches = matchedRows(card, rows);
-  // A name match can prove ownership during a lookup outage; an unresolved
-  // identity with no match cannot prove that the user owns no original.
-  if (!matches.length && !card.oracleId) return null;
+  const name = normalizeCardName(card.name);
+  const needsExactId = isToken || ids.get(name) === null;
+  const oracle = card.oracleId || (!needsExactId && ids.get(name));
+  if (needsExactId && !oracle) return null;
+  const matches = rows.filter(row => (oracle && row.key === oracle)
+    || (!needsExactId && !inventoryOracle(row) && normalizeCardName(row.name) === name));
+  if (!oracle && !matches.length) return null;
+  if (needsExactId && !matches.some(row => row.realOwned > 0)
+    && rows.some(row => !inventoryOracle(row) && row.realOwned > 0 && normalizeCardName(row.name) === name)) return null;
   const result = { hasOriginal: false, incomingOnly: false, locations: [] };
   let originals = 0, received = 0, incoming = 0;
   for (const row of matches) {
@@ -68,12 +86,11 @@ export function ownershipFor(card, rows, known) {
   return result;
 }
 export function withOriginalOwnership(cards, rows, known) {
-  const oracleByName = new Map(cards.filter(entry => entry.card.oracleId)
-    .map(entry => [normalizeCardName(entry.card.name), entry.card.oracleId]));
+  const oracleByName = indexOracleNames(cards, rows);
   return cards.map(entry => {
     const name = normalizeCardName(entry.card.name);
-    const oracle = entry.card.oracleId || oracleByName.get(name);
-    const ownership = ownershipFor({ ...entry.card, oracleId: oracle }, rows, known);
+    const oracle = entry.card.oracleId || (!entry.isToken && oracleByName.get(name));
+    const ownership = ownershipFor(entry.card, rows, known, { ids: oracleByName, isToken: entry.isToken });
     return { ...entry, ownership, shoppingKey: oracle ? `oracle:${oracle}` : `name:${name}` };
   });
 }

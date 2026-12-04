@@ -12,6 +12,23 @@ const entries = [
 ];
 
 describe('one-original ownership policy and shopping', () => {
+  it('distinguishes same-named token variants and keeps ambiguous originals unknown', () => {
+    const tokens = ['white-spirit', 'colorless-spirit', null].map(oracleId => ({ card: { name: 'Spirit', oracleId }, quantity: 2 }));
+    const white = { ...original, key: 'white-spirit', name: 'Spirit' };
+    const unknown = { ...original, key: 'spirit', name: 'Spirit' };
+    const owned = inventory => withOriginalOwnership(tokens, inventory, true).map(row => row.ownership?.hasOriginal ?? null);
+    expect(owned([white])).toEqual([true, false, null]);
+    expect(owned([white, unknown])).toEqual([true, null, null]);
+    expect(ownershipFor(tokens[1].card, [white], true).hasOriginal).toBe(false);
+    expect(ownershipFor(tokens[1].card, [white, unknown], true)).toBeNull();
+    const plan = { cards: [{ displayName: 'Spirit', quantity: 1 }], resolvedCards: [{ oracleId: 'white-spirit', typeLine: 'Token Creature — Spirit' }] };
+    const single = printPlanBridgeCards(plan);
+    expect(withOriginalOwnership(single, [unknown], true)[0].ownership).toBeNull();
+    expect(withOriginalOwnership(single, [unknown, white], true)[0].ownership.hasOriginal).toBe(true);
+    plan.resolvedCards[0].oracleId = null;
+    expect(withOriginalOwnership(printPlanBridgeCards(plan), [white], true)[0].ownership).toBeNull();
+  });
+
   it('keeps disconnected and unresolved unmatched ownership unknown, not unowned', () => {
     expect(ownershipFor(card, [], false)).toBeNull();
     expect(ownershipFor({ name: 'Sol Ring' }, [], true)).toBeNull();

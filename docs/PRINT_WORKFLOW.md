@@ -73,6 +73,12 @@ Artwork appears before secondary controls. **Edit selection** contains extra car
 removed cards and options. One footer contains the final totals and generation actions.
 A compact current-job link remains available while preparing the next list.
 
+Choose **Add tokens** to browse tokens linked to your cards on Scryfall or search
+by token name. Select a printing and a copy count for each token. The print review
+includes those copies in the batch total and shows their artwork. You can start
+a tokens-only standalone list this way, or include tokens as extras in a deck
+or comparison batch.
+
 In a saved deck, Choose a whole snapshot or changes between an
 explicit baseline and target. The paper-deck marker is the default baseline when present;
 “latest” is resolved to a specific snapshot during review. Sideboards are optional and off
