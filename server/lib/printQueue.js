@@ -727,20 +727,43 @@ export function ownedPrintManifest(userId, deckId, id) {
   if (sha256(row.manifest_json) !== row.manifest_sha256) throw printError('Print manifest checksum mismatch', 409);
   return parse(row.manifest_json);
 }
+function removeExpiredFiles(id) {
+  try {
+    rmSync(jobDir(safeId(id, 'print job ID')), { recursive: true, force: true });
+  } catch (error) {
+    console.error('[PrintQueue] Expired PDF file cleanup will retry:', error.code || error.message);
+  }
+}
+
+function expirePrintArtifacts(row) {
+  if (row.state !== 'expired') {
+    transaction(() => run("UPDATE print_jobs SET state = 'expired', updated_at = ? WHERE id = ?", [now(), row.id]));
+  }
+  removeExpiredFiles(row.id);
+}
+
 export function expireOwnedPrintArtifacts(userId, deckId, id) {
   const row = ownerJob(userId, deckId, id);
   if (NEVER_EXPIRE.includes(row.state)) throw printError('Active print artifacts must be kept until the job is canceled or reconciled', 409);
-  rmSync(jobDir(id), { recursive: true, force: true });
-  run("UPDATE print_jobs SET state = 'expired', updated_at = ? WHERE id = ?", [now(), id]);
+  expirePrintArtifacts(row);
   return getOwnedPrintJob(userId, deckId, id);
 }
 
 export function cleanupPrintArtifacts() {
   for (const purge of all('SELECT * FROM print_file_purges')) finishPrintFilePurge(purge);
-  for (const row of all("SELECT * FROM print_jobs WHERE datetime(COALESCE(expires_at, datetime(updated_at, '+7 days'))) <= datetime('now')")) {
-    if (NEVER_EXPIRE.includes(row.state) || row.state === 'expired') continue;
-    rmSync(jobDir(row.id), { recursive: true, force: true });
-    run("UPDATE print_jobs SET state = 'expired', updated_at = ? WHERE id = ?", [now(), row.id]);
+  // The saved expired state also records the intent to remove its PDFs. Check
+  // directories still on disk rather than reading the entire expired history.
+  try {
+    for (const id of readdirSync(PRINT_JOBS_DIR)) {
+      if (get("SELECT 1 FROM print_jobs WHERE id = ? AND state = 'expired'", [id])) removeExpiredFiles(id);
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('[PrintQueue] Could not check expired PDF directories:', error.code || error.message);
+  }
+  for (const row of all("SELECT id, state FROM print_jobs WHERE state != 'expired' AND datetime(COALESCE(expires_at, datetime(updated_at, '+7 days'))) <= datetime('now')")) {
+    if (NEVER_EXPIRE.includes(row.state)) continue;
+    try { expirePrintArtifacts(row); }
+    catch (error) { console.error('[PrintQueue] Could not expire batch:', error.message); }
   }
   const retained = all("SELECT manifest_json FROM print_jobs WHERE manifest_json IS NOT NULL AND state != 'expired'")
     .map(row => parse(row.manifest_json)?.generatorRuntimeVersion).filter(Boolean);

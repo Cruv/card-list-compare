@@ -8,6 +8,10 @@ import express from 'express';
 import { printCardKey } from '../../src/lib/printSelection.js';
 
 const services = vi.hoisted(() => ({ fetchCardImageUrls: vi.fn(), preparePrintImages: vi.fn(), generatePrintPdfs: vi.fn(), getPrintGeneratorStatus: vi.fn(() => ({ available: true, revision: 'fixture' })), prunePrintGenerator: vi.fn(async () => {}) }));
+vi.mock('node:fs', async importOriginal => {
+  const files = await importOriginal();
+  return { ...files, rmSync: vi.fn(files.rmSync) };
+});
 vi.mock('../lib/printPdfHash.js', async importOriginal => {
   const actual = await importOriginal();
   return { ...actual, hashPrintPdf: vi.fn(actual.hashPrintPdf) };
@@ -1887,6 +1891,49 @@ describe('print storage, deletion, and durable transactions', () => {
     expect(existsSync(join(dir, 'jobs', old.id))).toBe(false);
     expect(queue.getOwnedPrintJob(1, 1, active.id).state).toBe('queued');
     expect(existsSync(join(dir, 'jobs', active.id))).toBe(true);
+  });
+  it.each(['owner', 'retention'])('keeps original PDFs and receipts when the %s expiry write is rejected', async source => {
+    const job = await ready({ queueOnReady: true });
+    const claimed = await queue.claimPrintJob();
+    await report(claimed, 'submitting', ordinary());
+    await report(claimed, 'submitted', ordinary({ spoolerId: 'EPSON-fixture' }));
+    await report(claimed, 'completed', ordinary({ spoolerId: 'EPSON-fixture' }));
+    if (source === 'retention') db.run("UPDATE print_jobs SET expires_at = '2000-01-01' WHERE id = ?", [job.id]);
+    const state = () => db.get('SELECT * FROM print_jobs WHERE id = ?', [job.id]);
+    const events = () => db.all('SELECT * FROM print_job_events WHERE job_id = ?', [job.id]);
+    const file = join(dir, 'jobs', job.id, 'output', 'fronts.pdf');
+    const saved = state(), receipts = events(), pdf = readFileSync(file);
+    db.run("CREATE TRIGGER refuse_expiry BEFORE UPDATE OF state ON print_jobs WHEN NEW.state = 'expired' BEGIN SELECT RAISE(ABORT, 'expiry denied'); END");
+    if (source === 'owner') expect(() => queue.expireOwnedPrintArtifacts(1, 1, job.id)).toThrow('expiry denied');
+    else queue.cleanupPrintArtifacts();
+    expect(state()).toEqual(saved);
+    expect(events()).toEqual(receipts);
+    expect(readFileSync(file)).toEqual(pdf);
+    db.run('DROP TRIGGER refuse_expiry');
+    if (source === 'owner') queue.expireOwnedPrintArtifacts(1, 1, job.id);
+    else queue.cleanupPrintArtifacts();
+    expect(state()).toMatchObject({ state: 'expired', manifest_json: saved.manifest_json, manifest_sha256: saved.manifest_sha256, steps_json: saved.steps_json });
+    expect(events()).toEqual(receipts);
+    expect(existsSync(file)).toBe(false);
+  });
+  it('expires other batches after a removal fails and retries only expired directories at startup', async () => {
+    const first = await ready(), second = await ready(), active = await ready({ queueOnReady: true });
+    db.run("UPDATE print_jobs SET expires_at = '2000-01-01'");
+    const directory = id => join(dir, 'jobs', id);
+    const originalRemove = rmSync.getMockImplementation();
+    await rmSync.withImplementation((path, options) => {
+      if (path === directory(first.id)) throw Object.assign(new Error('unavailable'), { code: 'EACCES' });
+      return originalRemove(path, options);
+    }, async () => queue.cleanupPrintArtifacts());
+    for (const job of [first, second]) expect(queue.getOwnedPrintJob(1, 1, job.id).state).toBe('expired');
+    expect(existsSync(directory(first.id))).toBe(true);
+    expect(existsSync(directory(second.id))).toBe(false);
+    const activeBefore = db.get('SELECT * FROM print_jobs WHERE id = ?', [active.id]);
+    await db.initDb();
+    stopQueue = queue.initPrintQueue();
+    expect(existsSync(directory(first.id))).toBe(false);
+    expect(existsSync(directory(active.id))).toBe(true);
+    expect(db.get('SELECT * FROM print_jobs WHERE id = ?', [active.id])).toEqual(activeBefore);
   });
   it('refreshes retention after a long queued job finishes and retains its exact generator runtime', async () => {
     await ready({ queueOnReady: true }); const job = await queue.claimPrintJob();
