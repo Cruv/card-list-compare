@@ -7,22 +7,57 @@ export function printTokenSourceCards(text, includeSideboard) {
 }
 
 /** The print API accepts exact deck lines and batch-only art choices on both print paths. */
-export function addPrintTokens(text, choices, overrides, pendingArt = [], { doubleSided } = {}) {
+export function addPrintTokens(text, choices, overrides, pendingArt = [], { doubleSided, pairs, otherText = '' } = {}) {
   const selected = new Map(overrides.map(choice => [choice.selectionKey, choice]));
   const staged = new Map(pendingArt.map(choice => [choice.selectionKey, choice.scryfallId]));
+  const copies = pairs ? pairs.map(({ front, back, quantity, nativeBack }) => ({ token: front, back, quantity, nativeBack })) : choices;
+  const fallbacks = new Map();
+  if (pairs && overrides.length) {
+    const quantities = new Map();
+    for (const row of [...printTokenSourceCards(text, true), ...printTokenSourceCards(otherText, true)]) {
+      const key = printCardKey(row);
+      quantities.set(key, (quantities.get(key) ?? 0) + row.quantity);
+    }
+    for (const item of overrides) {
+      const paired = item.tokenBacks?.reduce((total, back) => total + back.quantity, 0) ?? 0;
+      if (item.tokenSides && (quantities.get(item.selectionKey) ?? 0) > paired) fallbacks.set(item.selectionKey, item.tokenSides);
+    }
+  }
   const lines = [];
-  for (const { token, quantity } of choices) {
+  for (const { token, back, quantity, nativeBack } of copies) {
     const key = printCardKey(token);
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 250) throw new Error('Choose 1 to 250 copies of each token.');
-    if ((selected.has(key) && selected.get(key).scryfallId !== token.id) || (staged.has(key) && staged.get(key) !== token.id)) {
+    const previous = selected.get(key);
+    if ((previous && previous.scryfallId !== token.id) || (staged.has(key) && staged.get(key) !== token.id)) {
       throw new Error(`A different printing is staged for ${token.name}. Review that artwork choice before adding this printing.`);
     }
-    selected.set(key, { ...selected.get(key), selectionKey: key, scryfallId: token.id,
-      ...(doubleSided === undefined ? {} : { tokenSides: doubleSided ? 'both' : 'front' }) });
+    const next = { ...previous, selectionKey: key, scryfallId: token.id };
+    if (pairs) {
+      // The flag controls the copies without a separately selected back.
+      if (!back) {
+        const fallback = nativeBack ? 'both' : 'front';
+        if (fallbacks.has(key) && fallbacks.get(key) !== fallback) {
+          throw new Error(`${token.name} already has copies with different side settings. Use a different printing or remove those copies first.`);
+        }
+        fallbacks.set(key, fallback);
+      }
+      next.tokenSides = fallbacks.get(key) ?? 'front';
+      if (back) {
+        const backKey = printCardKey(back);
+        const backs = new Map(previous?.tokenBacks?.map(choice => [choice.selectionKey, choice]));
+        const existing = backs.get(backKey);
+        if (existing && existing.scryfallId !== back.id) throw new Error(`A different printing is already paired for ${back.name}.`);
+        backs.set(backKey, { selectionKey: backKey, scryfallId: back.id, quantity: (existing?.quantity ?? 0) + quantity });
+        next.tokenBacks = [...backs.values()];
+      }
+    } else if (doubleSided !== undefined) {
+      next.tokenSides = doubleSided ? 'both' : 'front';
+    }
+    selected.set(key, next);
     lines.push(`${quantity} ${token.name} (${token.setCode}) [${token.collectorNumber}]`);
   }
   if (selected.size > 250) throw new Error('A batch can have up to 250 selected printings.');
-  const csv = appendCsvCards(text, choices.map(({ token, quantity }) => ({ ...token, quantity })));
+  const csv = appendCsvCards(text, copies.map(({ token, quantity }) => ({ ...token, quantity })));
   const separator = text.includes('\r\n') ? '\r\n' : '\n';
   // Explicitly enter the mainboard after sideboard/commander headers or trailing blank lines.
   const result = csv ?? [...(text.trim() ? [text, 'Mainboard'] : []), ...lines].join(separator);

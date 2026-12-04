@@ -45,6 +45,31 @@ Use [PRINT_WORKFLOW.md](PRINT_WORKFLOW.md) for exact-packet selection, reload an
 requirements. Printing never credits usable copies or advances the paper-deck marker
 by itself. Drying, lamination and cutting tracking remain excluded.
 
+## Duplex calibration sheet
+
+Add a separate **Duplex calibration** download beside the paper proof, starting with
+Dahle A4. Generate two pages for one sheet from the production paper dimensions and
+long-edge mirrored placement. Include asymmetric feed arrows, 50 mm scale bars, and
+matching alignment targets near the center and corners. Use front crosshairs and back
+ladders at 0.25 mm steps to measure shift when backlit. Include a sample Dahle strip
+and R3 trim with straight and rounded bleed checks so the operator can inspect edge
+and corner fill on a centered cut. Print at 100% using the intended stock, tray,
+driver preset and refeed path.
+
+Treat these as two tests. A consistent shift at multiple targets calls for back
+X/Y correction. A shift that changes across the sheet calls for a separate rotation
+or scale check. A sliver with aligned targets calls for inspection of source edge pixels
+and rounded-corner bleed. See Silhouette Card Maker’s [edge and corner artifacts](https://github.com/Alan-Cha/silhouette-card-maker#corner-artifacts)
+and [calibration method](https://github.com/Alan-Cha/silhouette-card-maker#offset_pdfpy).
+
+Use millimeters measured from the printed back. Right is positive X and up is positive Y.
+If the back prints 0.4 mm right of the target when viewed from the back, apply −0.4 mm X.
+Scope the correction to the exact printer, driver preset, stock, feed path and layout.
+Verify it with a second sheet. Apply it once, after mirroring, to back artwork and its
+clip on explicit back pages. Keep the front cut coordinates, sheet size and printed
+orientation references fixed. Snapshot the correction in new batches and preserve saved
+PDFs and print receipts. A download or spooler receipt cannot verify physical alignment.
+
 ## Household follow-ups
 
 The [dated household checkpoint](OPERATIONS.md#household-print-jobs) owns installed versions,

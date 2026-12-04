@@ -16,6 +16,37 @@ describe('including token copies in a print list', () => {
     expect(batch.printingOverrides).toEqual([frontOnly, { ...override(other), tokenSides: 'both' }, { ...override(another), tokenSides: 'both' }]);
     expect(addPrintTokens('', [selection(other)], [], [], { doubleSided: false }).printingOverrides).toEqual([{ ...override(other), tokenSides: 'front' }]);
   });
+
+  it('adds one physical copy count with exact back variants and preserves earlier choices', () => {
+    const pairs = [{ front: token, back: another, quantity: 2 }, { front: token, back: null, quantity: 1 }];
+    const selected = addPrintTokens('1 Treasure (tfin) [26]', [selection(token, 3), selection(another, 2)],
+      [{ ...override(other), tokenSides: 'front' }], [], { doubleSided: true, pairs });
+    expect(printTokenSourceCards(selected.text, false)).toMatchObject([
+      { displayName: 'Treasure', collectorNumber: '26', quantity: 1 }, { displayName: 'Treasure', collectorNumber: '25', quantity: 3 },
+    ]);
+    expect(selected.printingOverrides).toEqual([{ ...override(other), tokenSides: 'front' },
+      { ...override(token), tokenSides: 'front', tokenBacks: [{ ...override(another), quantity: 2 }] }]);
+    const next = addPrintTokens(selected.text, [selection(token), selection(another)], selected.printingOverrides,
+      [], { doubleSided: true, pairs: [{ front: token, back: another, quantity: 1 }] });
+    expect(next.printingOverrides[1].tokenBacks).toEqual([{ ...override(another), quantity: 3 }]);
+    expect(printTokenSourceCards(next.text, false)[1].quantity).toBe(4);
+  });
+
+  it('rejects conflicting side settings for copies of the same exact front already in the list', () => {
+    const native = { ...token, name: 'Thopter // Servo' };
+    const choose = nativeBack => ({ pairs: [{ front: native, back: null, quantity: 1, nativeBack }] });
+    for (const nativeBack of [true, false]) {
+      const initial = addPrintTokens('', [selection(native)], [], [], choose(nativeBack));
+      expect(() => addPrintTokens(initial.text, [selection(native)], initial.printingOverrides, [], choose(!nativeBack)))
+        .toThrow('already has copies with different side settings');
+      expect(() => addPrintTokens('', [selection(native)], initial.printingOverrides, [], { ...choose(!nativeBack), otherText: initial.text }))
+        .toThrow('already has copies with different side settings');
+      const paired = addPrintTokens(initial.text, [selection(native)], initial.printingOverrides, [],
+        { pairs: [{ front: native, back: another, quantity: 1 }] });
+      expect(paired.printingOverrides[0].tokenSides).toBe(nativeBack ? 'both' : 'front');
+      expect(paired.printingOverrides[0].tokenBacks).toEqual([{ ...override(another), quantity: 1 }]);
+    }
+  });
   it('retains same-name printings as distinct exact rows through review, draft restore and creation recovery', () => {
     const { text, printingOverrides } = addPrintTokens('', [selection(token, 3), selection(other)], []);
     expect(text).toBe('3 Treasure (tfin) [25]\n1 Treasure (tfin) [26]');

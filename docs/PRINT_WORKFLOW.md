@@ -76,8 +76,11 @@ A compact current-job link remains available while preparing the next list.
 Choose **Add tokens** to browse tokens linked to your cards on Scryfall or search
 by token name. Select multiple printings with checkboxes or choose **Select all shown**.
 Each starts at one copy, with an optional quantity adjustment. **Print tokens
-double-sided** starts checked. Printings with two faces keep their paired artwork,
-and one-faced tokens use the same art on both sides. Uncheck it for front-only copies.
+double-sided** starts checked. The picker pairs different selected tokens on one
+card and shows the front, back and physical copy count. A factory double-sided
+printing starts with its original two faces. If a selected token has no match,
+the picker can use another distinct related or shown token. The pairing review
+lets you swap faces or choose a different back. Uncheck the option for front-only copies.
 You can start a tokens-only standalone list this way, or include tokens as extras
 in a deck or comparison batch.
 

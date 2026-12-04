@@ -281,6 +281,74 @@ describe('alternate layout from immutable print receipts', () => {
     expect(fixtures.liveArtwork).toHaveBeenCalledTimes(1);
   });
 
+  it('regenerates two different token backs for the same exact front and preserves their names and bytes', async () => {
+    db.run("INSERT INTO deck_snapshots(tracked_deck_id, deck_text) VALUES (1,'1 Counterspell (ICE) [64]')");
+    const token = (displayName, collectorNumber, id, color) => ({
+      displayName, setCode: 'tmkm', collectorNumber, id, bytes: png(color), url: `https://cards.scryfall.io/front/fixture-${collectorNumber}.png`,
+    });
+    const treasure = token('Treasure', '8', '6b004776-7633-4d3d-a59f-17bf1fa9d533', 40);
+    const vampire = token('Vampire', '9', '904c821f-247d-4c16-96ee-03bed3545dee', 90);
+    const clue = token('Clue', '10', 'a04c821f-247d-4c16-96ee-03bed3545dee', 180);
+    const printings = new Map([treasure, vampire, clue].map(printing => [printing.id, printing]));
+    const body = { mode: 'tokens', targetSnapshotId: 1, additionalCardText: '2 Treasure (TMKM) [8]',
+      printingOverrides: [{ selectionKey: printCardKey(treasure), scryfallId: treasure.id, tokenSides: 'front',
+        tokenBacks: [vampire, clue].map(back => ({ selectionKey: printCardKey(back), scryfallId: back.id, quantity: 1 })) }] };
+    fixtures.lookup.mockImplementation(async cards => cards.map(card => {
+      const printing = printings.get(card.requestedScryfallId);
+      return { ...card, scryfallId: printing.id, setCode: printing.setCode, collectorNumber: printing.collectorNumber,
+        isPaperToken: true, layout: 'token', isDFC: false, faceNames: [printing.displayName],
+        imageUrls: { front: printing.url }, lookupFailures: [] };
+    }));
+    fixtures.liveArtwork.mockImplementationOnce(async (plan, jobPath) => {
+      expect(plan.doubleFacedCopies).toBe(2);
+      mkdirSync(join(jobPath, 'images'), { recursive: true });
+      const stageFace = face => {
+        const { bytes } = printings.get(face.identifier);
+        const sha256 = digest(bytes), fileName = `images/${sha256}.png`, path = join(jobPath, fileName);
+        writeFileSync(path, bytes);
+        const { face: side, source, identifier, name, sourceFace, setCode, collectorNumber } = face;
+        return { face: side, source, identifier, ...(sourceFace ? { name, sourceFace, setCode, collectorNumber } : {}),
+          path, fileName, sha256, format: 'png', size: bytes.length };
+      };
+      return plan.resolvedCards.map((card, i) => ({
+        id: `copy-${i + 1}`, displayName: card.displayName, setCode: card.setCode, collectorNumber: card.collectorNumber,
+        scryfallId: card.scryfallId, front: stageFace(card.faces[0]), back: stageFace(card.faces[1]),
+      }));
+    });
+    const preview = await post('/api/decks/1/print-plan', body);
+    const { plan, error } = await preview.json();
+    expect(preview.status, error).toBe(200);
+    const originalReply = await post('/api/decks/1/print-jobs', { ...body, idempotencyKey: randomUUID(), expectedPlanHash: plan.planHash });
+    expect(originalReply.status).toBe(202);
+    const { job: original } = await originalReply.json();
+    await queue.processNextPrintJob();
+    const manifest = queue.ownedPrintManifest(1, 1, original.id);
+    const originalRow = rowFor(original.id), originalEvents = eventsFor(original.id);
+    expect(new Set(manifest.copies.map(copy => copy.back.identifier))).toEqual(new Set([vampire.id, clue.id]));
+    const vampireFile = manifest.copies.find(copy => copy.back.identifier === vampire.id).back.fileName;
+    rmSync(join(directory, 'jobs', original.id, vampireFile));
+    fixtures.recover.mockImplementation(async url => {
+      expect(url).toBe(vampire.url);
+      return vampire.bytes;
+    });
+
+    const api = `/api/decks/1/print-jobs/${original.id}/alternate-layout`;
+    const read = await review({ api }, dahle);
+    expect(read.plan).toMatchObject({ mode: 'tokens', totalCopies: 2, doubleFacedCopies: 2 });
+    expect(read.plan.resolvedCards).toEqual(expect.arrayContaining([vampire, clue].map(back => expect.objectContaining({
+      displayName: treasure.displayName, faces: expect.arrayContaining([expect.objectContaining({ face: 'back', name: back.displayName, identifier: back.id })]),
+    }))));
+    const recreated = await post(api, { ...dahle, idempotencyKey: randomUUID(), expectedPlanHash: read.plan.planHash });
+    expect(recreated.status).toBe(202);
+    const { job } = await recreated.json();
+    await queue.processNextPrintJob();
+    expect(queue.ownedPrintManifest(1, 1, job.id).copies).toEqual(manifest.copies);
+    expect(rowFor(original.id)).toEqual(originalRow);
+    expect(eventsFor(original.id)).toEqual(originalEvents);
+    expect(fixtures.liveArtwork).toHaveBeenCalledTimes(1);
+    expect(fixtures.recover.mock.calls.map(([url]) => url)).toEqual([vampire.url, vampire.url]);
+  });
+
   it('preserves the source and fails generation if a verified paired face disappears after the review', async () => {
     const original = frozenBatch({ state: 'ready' });
     const before = rowFor(original.id);

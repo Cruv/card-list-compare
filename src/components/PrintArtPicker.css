@@ -36,6 +36,17 @@
 .print-token-selected summary { cursor: pointer; }
 .print-token-selected ul { padding-left: 18px; font-size: var(--fs-sm); }
 .print-token-selected li { overflow-wrap: anywhere; }
+.print-token-pairings { max-height: 28dvh; overflow-y: auto; overscroll-behavior: contain; margin-bottom: 10px; }
+.print-token-pairings summary { cursor: pointer; }
+.print-token-pairings summary span { color: var(--text-secondary); font-size: var(--fs-sm); }
+.print-token-pairings ul { display: grid; gap: 8px; margin: 8px 0 0; padding: 0 4px 2px; list-style: none; }
+.print-token-pairings li { display: grid; gap: 4px; justify-items: start; min-width: 0; padding: 8px; border: 1px solid var(--border-color); border-radius: 8px; }
+.print-token-pairings dl { display: grid; gap: 2px; margin: 0; font-size: var(--fs-sm); }
+.print-token-pairings dl div { display: grid; grid-template-columns: 2.7rem minmax(0, 1fr); gap: 4px; }
+.print-token-pairings dt { color: var(--text-secondary); }
+.print-token-pairings dd { margin: 0; overflow-wrap: anywhere; }
+.print-token-pairings .print-list-name { min-width: 0; max-width: 100%; margin: 2px 0; }
+.print-token-pairings select { min-width: 0; max-width: 100%; min-height: 44px; }
 .print-token-picker footer .print-panel-check { margin-bottom: 8px; }
 .print-token-picker footer .btn { min-height: 44px; }
 @media (max-width: 560px) {

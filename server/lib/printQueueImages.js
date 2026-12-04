@@ -103,13 +103,20 @@ export async function preparePrintImages(plan, jobDir, onProgress) {
     let index = 1;
     for (const card of scryfallCards) {
       const prepared = [];
+      const frontIdentifier = card.scryfallId || `${card.setCode}/${card.collectorNumber}`;
+      const pairedBack = card.faces?.find(face => face.face === 'back' && face.sourceFace === 'front');
+      const pairedFrontName = pairedBack && card.faces.find(face => face.face === 'front')?.name;
       for (let quantity = 0; quantity < card.quantity; quantity++, index++) {
         const front = images.get(`${index}:front`), back = images.get(`${index}:back`);
         if (!front || (card.isDFC && !back)) throw printError(`Missing physical-copy face for ${card.displayName}`);
         prepared.push({ displayName: card.displayName, setCode: card.setCode, collectorNumber: card.collectorNumber,
           scryfallId: card.scryfallId || null, oracleId: card.oracleId || null,
-          front: storeImage(front, 'scryfall', card.scryfallId || `${card.setCode}/${card.collectorNumber}`, 'front'),
-          ...(card.isDFC ? { back: storeImage(back, 'scryfall', card.scryfallId || `${card.setCode}/${card.collectorNumber}`, 'back') } : {}),
+          front: { ...storeImage(front, 'scryfall', frontIdentifier, 'front'), ...(pairedFrontName ? { name: pairedFrontName } : {}) },
+          ...(card.isDFC ? { back: {
+            ...storeImage(back, 'scryfall', pairedBack?.identifier ?? frontIdentifier, 'back'),
+            ...(pairedBack ? { sourceFace: pairedBack.sourceFace, name: pairedBack.name, setCode: pairedBack.setCode,
+              collectorNumber: pairedBack.collectorNumber } : {}),
+          } } : {}),
         });
       }
       preparedScryfall.set(card, prepared);
@@ -172,7 +179,9 @@ export function frozenManifest(source, expectedHash = source.manifest_sha256) {
 
 function validFrozenFace(image, face) {
   return image?.face === face && /^[a-f0-9]{64}$/.test(image.sha256) && ['png', 'jpg'].includes(image.format)
-    && Number.isSafeInteger(image.size) && image.size > 0 && image.size <= MAX_IMAGE_BYTES;
+    && Number.isSafeInteger(image.size) && image.size > 0 && image.size <= MAX_IMAGE_BYTES
+    && (image.sourceFace === undefined || (image.sourceFace === 'front' && face === 'back' && image.source === 'scryfall'
+      && PRINTING_ID.test(image.identifier) && [image.name, image.setCode, image.collectorNumber].every(value => typeof value === 'string' && value.length)));
 }
 
 function exactImage(buffer, image) {
@@ -209,11 +218,25 @@ async function readFrozenImage(directory, name, image) {
 
 const PRINTING_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
+function frozenFacePrinting(copy, image) {
+  return image?.sourceFace === 'front'
+    ? { displayName: image.name || copy.displayName, setCode: image.setCode, collectorNumber: image.collectorNumber }
+    : copy;
+}
+
 async function recoverFrozenImage(copy, image, resolvedCards, lookup, signal) {
   if (image.source === 'saved-mpc') return mpcImage(image.identifier, signal);
   if (image.source !== 'scryfall') throw new Error('no supported frozen artwork source');
   const id = PRINTING_ID.test(image.identifier) ? image.identifier.toLowerCase() : null;
-  const frozenUrl = id && resolvedCards.find(card => card.scryfallId?.toLowerCase() === id)?.imageUrls?.[image.face];
+  const pairedBack = image.sourceFace === 'front';
+  const providerFace = pairedBack ? 'front' : image.face;
+  const frozenUrl = id && resolvedCards.find(card => {
+    if (!card.imageUrls?.[image.face]) return false;
+    const reviewedFace = card.faces?.find(face => face.face === image.face);
+    return pairedBack
+      ? reviewedFace?.sourceFace === providerFace && reviewedFace.identifier?.toLowerCase() === id
+      : !reviewedFace?.sourceFace && card.scryfallId?.toLowerCase() === id;
+  })?.imageUrls?.[image.face];
   if (frozenUrl) {
     try {
       const buffer = await fetchFrozenScryfallImage(frozenUrl, signal);
@@ -222,15 +245,16 @@ async function recoverFrozenImage(copy, image, resolvedCards, lookup, signal) {
   }
   // Older manifests can have a set/collector identifier but no resolved URL.
   // Resolve that exact printing again, without a name-only default or cache.
-  const exactSet = copy.setCode && copy.collectorNumber && image.identifier === `${copy.setCode}/${copy.collectorNumber}`;
+  const { displayName, setCode, collectorNumber } = frozenFacePrinting(copy, image);
+  const exactSet = !pairedBack && setCode && collectorNumber && image.identifier === `${setCode}/${collectorNumber}`;
   if (!id && !exactSet) throw new Error('no frozen exact Scryfall printing identifier');
-  const key = id || image.identifier;
+  const key = pairedBack ? `front-for-back:${id}` : id || image.identifier;
   if (!lookup.has(key)) lookup.set(key, fetchCardImageUrls([{
-    displayName: copy.displayName, setCode: copy.setCode, collectorNumber: copy.collectorNumber, quantity: 1,
+    displayName, setCode, collectorNumber, quantity: 1,
     ...(id ? { requestedScryfallId: id } : {}),
-  }], { signal }));
+  }], { signal, ...(pairedBack ? { allowIncomplete: true } : {}) }));
   const [printing] = await lookup.get(key);
-  const url = printing?.imageUrls?.[image.face];
+  const url = printing?.imageUrls?.[providerFace];
   if (url === frozenUrl) throw new Error('the frozen Scryfall image is unavailable or its bytes changed');
   return fetchFrozenScryfallImage(url, signal);
 }
@@ -239,7 +263,7 @@ async function frozenPrintImages(source, sourceDir, retainedDir, { destinationDi
   const { plan, copies } = frozenManifest(source, expectedHash);
   const groups = new Map(), failures = new Map(), lookup = new Map();
   function recordFailure(copy, face, reason) {
-    const { displayName, setCode, collectorNumber } = copy;
+    const { displayName, setCode, collectorNumber } = frozenFacePrinting(copy, copy[face]);
     const key = JSON.stringify([displayName, setCode, collectorNumber, face, reason]);
     const known = failures.get(key);
     if (known) { known.quantity++; known.copyIds.push(copy.id); }
@@ -280,7 +304,7 @@ async function frozenPrintImages(source, sourceDir, retainedDir, { destinationDi
       const tried = new Set();
       let providerReason = 'no usable frozen provider reference';
       for (const { copy, image: candidate } of entries) {
-        const key = JSON.stringify([candidate.source, candidate.identifier, candidate.face]);
+        const key = JSON.stringify([candidate.source, candidate.identifier, candidate.sourceFace || candidate.face]);
         if (tried.has(key)) continue;
         tried.add(key);
         try {

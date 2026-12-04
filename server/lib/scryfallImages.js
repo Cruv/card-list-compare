@@ -306,14 +306,16 @@ async function downloadImages(cards, cache, progressCallback) {
   for (const card of cards) {
     // A selected Scryfall ID can distinguish language/art variants sharing one
     // set/collector key. Old persistent cache keys cannot prove that identity.
-    const cardCache = card.requestedScryfallId ? null : cache;
+    const pairedBackId = card.faces?.find(face => face.face === 'back' && face.sourceFace === 'front')?.identifier;
+    const cardCache = card.requestedScryfallId || pairedBackId ? null : cache;
     const buffers = {};
     const formats = {};
     let allCached = true;
     for (const face of card.isDFC ? ['front', 'back'] : ['front']) {
       const cacheFace = face === 'back' ? 'back' : null;
       const url = card.imageUrls?.[face];
-      const sessionKey = card.requestedScryfallId ? `${card.requestedScryfallId}:${url}` : url;
+      const printingId = (face === 'back' && pairedBackId) || card.requestedScryfallId;
+      const sessionKey = printingId ? `${printingId}:${url}` : url;
       try {
         if (!url) throw new Error('No image URL available');
         const availableBytes = MAX_JOB_IMAGE_BYTES - uniqueBytes;

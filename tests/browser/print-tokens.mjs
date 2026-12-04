@@ -26,10 +26,12 @@ const snapshot = { id: 99, created_at: '2026-11-19T02:00:00Z', deck_text: `1 ${c
 const priorSnapshot = { ...snapshot, id: 98, created_at: '2026-11-18T02:00:00Z', deck_text: '1 Sol Ring (C21) [263]' };
 const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const artwork = number => ({ normal: `https://cards.scryfall.io/token-fixture/${number}.jpg` });
-const token = number => ({ name: 'Goblin', type_line: 'Token Creature — Goblin', layout: 'token', colors: ['R'], power: '1', toughness: '1',
+const token = (number, name = 'Goblin') => ({ name, type_line: `Token — ${name}`, layout: 'token', colors: ['R'], power: '1', toughness: '1',
   id: id(number), oracle_id: id(number + 100), set: 'tset', collector_number: String(number), lang: 'en', games: ['paper'], image_uris: artwork(number) });
 const firstPage = [token(1), token(2)];
 const secondPage = [token(3)];
+const related = [token(1, 'Treasure'), token(2, 'Vampire')];
+const clue = token(3, 'Clue');
 const creator = { id: id(10), oracle_id: id(11), name: creatorName, set: 'm15', collector_number: '145',
   image_uris: artwork(10), layout: 'normal', all_parts: firstPage.map(printing => ({ id: printing.id, component: 'token' })) };
 const capabilities = { canQueue: true, stationConfigured: true, paperSizes: ['letter'], printPresets: [] };
@@ -37,8 +39,9 @@ const generator = { available: true, revision: 'token-fixture' };
 const station = { online: true, loadedPaperSize: 'letter', supportedRecipeIds: ['household-letter-v6'], duplexVerified: true };
 const planHash = 'a'.repeat(64);
 const jobId = '11111111-4444-4444-8444-444444444444';
-const selectToken = (dialog, number) => dialog.getByRole('checkbox', { name: `Select Goblin (TSET #${number})`, exact: true });
-const selectedPrinting = (number, tokenSides) => ({ selectionKey: JSON.stringify(['goblin', 'tset', String(number)]), scryfallId: id(number), tokenSides });
+const selectToken = (dialog, number, name = 'Goblin') => dialog.getByRole('checkbox', { name: `Select ${name} (TSET #${number})`, exact: true });
+const printingChoice = (number, name = 'Goblin') => ({ selectionKey: JSON.stringify([name.toLowerCase(), 'tset', String(number)]), scryfallId: id(number) });
+const selectedPrinting = (number, tokenSides, name) => ({ ...printingChoice(number, name), tokenSides });
 
 try {
   for (const tracked of [false, true]) {
@@ -65,12 +68,14 @@ try {
         if (url.pathname === '/api/decks/12/snapshots/99') return send({ snapshot });
         if (url.pathname === '/api/decks/12/snapshots/98') return send({ snapshot: priorSnapshot });
         if (url.pathname === '/api/scryfall/cards/search') {
+          if (tracked) return send({ data: [clue], has_more: false });
+          if (url.searchParams.get('q').includes('Treasure')) return send({ data: related, has_more: false });
           const first = url.searchParams.get('page') === '1';
           return send({ data: first ? firstPage : secondPage, has_more: first });
         }
         if (url.pathname === '/api/scryfall/cards/collection') {
           const { identifiers } = request.postDataJSON();
-          const tokens = firstPage.filter(printing => identifiers.some(identifier => identifier.id === printing.id));
+          const tokens = (tracked ? related : firstPage).filter(printing => identifiers.some(identifier => identifier.id === printing.id));
           const includesCreator = identifiers.some(identifier => identifier.id === creator.id || identifier.name === creatorName
             || (identifier.set?.toLowerCase() === 'm15' && identifier.collector_number === '145'));
           return send({ data: [...(includesCreator ? [creator] : []), ...tokens], not_found: [] });
@@ -90,19 +95,28 @@ try {
               cards: [card], resolvedCards: [{ ...card, isDFC: false, errors: [], faces: [] }], totalCopies: 1, ordinaryCopies: 1,
               doubleFacedCopies: 0, readyToGenerate: true } });
           }
-          const cards = body.printingOverrides.map((printing, index) => ({ ...printing, displayName: 'Goblin', setCode: 'tset',
-            collectorNumber: String(index + 1), quantity: !tracked && index === 0 ? 3 : 1, baseQuantity: 1 }));
+          const printings = tracked || body.cardText?.includes('Treasure') ? [...related, clue] : firstPage;
+          const cards = body.printingOverrides.map((printing, index) => {
+            const front = printings.find(item => item.id === printing.scryfallId);
+            return { ...printing, displayName: front.name, setCode: front.set, collectorNumber: front.collector_number,
+              quantity: !tracked && index === 0 && front.name === 'Goblin' ? 3 : 1, baseQuantity: 1 };
+          });
           const totalCopies = cards.reduce((sum, card) => sum + card.quantity, 0);
-          const resolvedCards = cards.map(card => ({ ...card, errors: [], isDFC: card.tokenSides === 'both',
-            faces: (card.tokenSides === 'both' ? ['front', 'back'] : ['front']).map(face => ({ face, name: 'Goblin', status: 'ready', identifier: card.scryfallId })) }));
+          const resolvedCards = cards.map(card => {
+            const back = printings.find(item => item.id === card.tokenBacks?.[0]?.scryfallId);
+            const faces = [{ face: 'front', name: card.displayName, status: 'ready', identifier: card.scryfallId }];
+            if (back) faces.push({ face: 'back', name: back.name, status: 'ready', identifier: back.id, sourceFace: 'front' });
+            return { ...card, errors: [], isDFC: !!back, faces };
+          });
           return send({ capabilities, generator, plan: { ...body, deckName: deck.deck_name, cards, resolvedCards, totalCopies, readyToGenerate: true,
-            ordinaryCopies: tracked ? 0 : totalCopies, doubleFacedCopies: tracked ? totalCopies : 0, planHash,
+            ordinaryCopies: resolvedCards.filter(card => !card.isDFC).reduce((total, card) => total + card.quantity, 0),
+            doubleFacedCopies: resolvedCards.filter(card => card.isDFC).reduce((total, card) => total + card.quantity, 0), planHash,
             ...(tracked ? { target: { id: snapshot.id } } : {}) } });
         }
         if (url.pathname === scope && request.method() === 'POST') {
           const body = request.postDataJSON();
           createRequests.push(body);
-          job = { ...body, id: jobId, deckName: 'Tokens batch fixture', state: 'ready', totalCopies: 2, target: { id: snapshot.id },
+          job = { ...body, id: jobId, deckName: 'Tokens batch fixture', state: 'ready', totalCopies: 1, target: { id: snapshot.id },
             manifestSha256: 'b'.repeat(64), createdAt: '2026-11-19T03:00:00Z', updatedAt: '2026-11-19T03:00:00Z', artifacts: [] };
           if (tracked && createRequests.length === 1) return route.abort('failed');
           return send({ job }, 201);
@@ -127,20 +141,41 @@ try {
         assert.equal(await dialog.getByRole('checkbox', { name: 'Print tokens double-sided' }).isChecked(), true);
         await dialog.getByText(`From ${creatorName}`, { exact: true }).first().waitFor();
         await dialog.getByRole('button', { name: 'Select all shown' }).click();
-        await dialog.getByRole('button', { name: 'Review 2 tokens' }).click();
+        await dialog.getByRole('button', { name: 'Review 1 token', exact: true }).click();
         await review.getByRole('heading', { name: 'Review your tokens' }).waitFor();
         assert.equal(await review.getByText(creatorName, { exact: true }).count(), 0);
-        const reviewed = planRequests.at(-1);
-        assert.equal(reviewed.mode, 'tokens');
-        assert.equal(reviewed.targetSnapshotId, snapshot.id);
-        assert.equal(reviewed.baselineSnapshotId, undefined);
-        assert.equal(reviewed.includeSideboard, true);
-        assert.equal(reviewed.additionalCardText, '1 Goblin (tset) [1]\n1 Goblin (tset) [2]');
-        assert.deepEqual(reviewed.printingOverrides, [selectedPrinting(1, 'both'), selectedPrinting(2, 'both')]);
+        const automatic = planRequests.at(-1);
+        assert.equal(automatic.mode, 'tokens');
+        assert.equal(automatic.targetSnapshotId, snapshot.id);
+        assert.equal(automatic.baselineSnapshotId, undefined);
+        assert.equal(automatic.includeSideboard, true);
+        assert.equal(automatic.additionalCardText, '1 Treasure (tset) [1]');
+        assert.deepEqual(automatic.printingOverrides, [{ ...selectedPrinting(1, 'front', 'Treasure'),
+          tokenBacks: [{ ...printingChoice(2, 'Vampire'), quantity: 1 }] }]);
+        await review.getByText('Back · Vampire', { exact: true }).waitFor();
+        const findCards = review.getByRole('searchbox', { name: 'Find cards' });
+        await findCards.fill('Vampire');
+        await review.getByText('Back · Vampire', { exact: true }).waitFor();
+        await findCards.clear();
         await review.getByRole('button', { name: 'Change tokens' }).click();
-        assert.equal(await selectToken(dialog, 1).isChecked(), true);
-        assert.equal(await selectToken(dialog, 2).isChecked(), true);
+        assert.equal(await selectToken(dialog, 1, 'Treasure').isChecked(), true);
+        assert.equal(await selectToken(dialog, 2, 'Vampire').isChecked(), true);
         assert.equal(await dialog.getByRole('checkbox', { name: 'Print tokens double-sided' }).isChecked(), true);
+        await dialog.getByText('Customize fronts and backs', { exact: false }).click();
+        await dialog.getByRole('button', { name: 'Swap sides of Treasure (TSET #1) and Vampire (TSET #2)' }).click();
+        await dialog.getByRole('searchbox', { name: 'Search tokens' }).fill('Clue');
+        await dialog.getByRole('button', { name: 'Search', exact: true }).click();
+        await selectToken(dialog, 3, 'Clue').waitFor();
+        await dialog.getByRole('combobox', { name: 'Back for Vampire (TSET #2)' }).selectOption(id(3));
+        await dialog.getByRole('button', { name: 'Review 1 token', exact: true }).click();
+        await review.getByText('Back · Clue', { exact: true }).waitFor();
+        const reviewed = planRequests.at(-1);
+        assert.equal(reviewed.additionalCardText, '1 Vampire (tset) [2]');
+        assert.deepEqual(reviewed.printingOverrides, [{ ...selectedPrinting(2, 'front', 'Vampire'),
+          tokenBacks: [{ ...printingChoice(3, 'Clue'), quantity: 1 }] }]);
+        await review.getByRole('button', { name: 'Change tokens' }).click();
+        await dialog.getByText('Customize fronts and backs', { exact: false }).click();
+        assert.equal(await dialog.getByRole('combobox', { name: 'Back for Vampire (TSET #2)' }).inputValue(), id(3));
         await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
         await review.getByRole('button', { name: 'Edit source list' }).click();
         await mode.selectOption('changes');
@@ -175,7 +210,7 @@ try {
         assert.equal(await page.getByRole('checkbox', { name: 'Exclude basic lands' }).isChecked(), true);
         await page.getByRole('button', { name: 'Review print list', exact: true }).click();
         assert.equal(await review.getByRole('checkbox', { name: 'Include Cameo registration marks' }).isChecked(), true);
-        console.log('Tracked Chrome reviewed only the latest saved deck’s selected tokens, preserved the checked sides and exact variants, and generated PDFs without a deck confirmation action.');
+        console.log('Tracked Chrome paired Treasure and Vampire on one card, swapped sides, picked a Clue back after search, and retried that exact pair without a deck confirmation action.');
       } else {
         const open = page.getByRole('button', { name: 'Add tokens', exact: true });
         await open.click();
@@ -204,6 +239,21 @@ try {
         await page.getByRole('region', { name: 'Print list review' }).waitFor();
         assert.deepEqual(planRequests[0].printingOverrides, [selectedPrinting(1, 'front'), selectedPrinting(2, 'front')]);
         console.log('Mobile Chrome preserved different token printings, optional copies and off-page selections when clearing results, and sent the unchecked front-only option in the review.');
+        await page.getByRole('button', { name: 'Edit source list' }).click();
+        const source = page.getByRole('textbox', { name: 'Cards to print' });
+        await source.fill('');
+        await open.click();
+        await dialog.getByRole('searchbox', { name: 'Search tokens' }).fill('Treasure');
+        await dialog.getByRole('button', { name: 'Search', exact: true }).click();
+        await dialog.getByRole('button', { name: 'Select all shown' }).click();
+        await dialog.getByRole('button', { name: 'Add 1 token', exact: true }).click();
+        await source.fill(`${await source.inputValue()}\n1 Sol Ring (C21) [263]`);
+        await page.getByRole('button', { name: 'Review print list', exact: true }).click();
+        await page.getByText('Back · Vampire', { exact: true }).waitFor();
+        assert.equal(planRequests.at(-1).cardText, '1 Treasure (tset) [1]\n1 Sol Ring (C21) [263]');
+        assert.deepEqual(planRequests.at(-1).printingOverrides, [{ ...selectedPrinting(1, 'front', 'Treasure'),
+          tokenBacks: [{ ...printingChoice(2, 'Vampire'), quantity: 1 }] }]);
+        console.log('Mobile Chrome preserved a paired back after editing unrelated standalone source text.');
       }
     } finally { await page.close(); }
   }

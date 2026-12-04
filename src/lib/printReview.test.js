@@ -237,6 +237,15 @@ describe('durable print creation recovery', () => {
     expect(read({ ...tokens, printingOverrides: [{ ...printing, tokenSides: 'invalid' }] })).toBeNull();
     expect(read({ ...tokens, additionalCardText: '' })).toBeNull();
   });
+  it('recovers exact paired backs and preserves them when saving other deck artwork', () => {
+    const read = value => loadPrintCreationIntent({ getItem: () => JSON.stringify(value) }, 'key');
+    const back = { selectionKey: '["treasure","tmh3","14"]', scryfallId: 'dba4003e-5191-4858-80f0-19e1b67d6d0f', quantity: 2 };
+    const printing = { selectionKey: '["goblin","tmh3","8"]', scryfallId: '12345678-1234-1234-1234-123456789abc', tokenSides: 'front', tokenBacks: [back] };
+    const tokens = { ...request, mode: 'tokens', artSource: 'scryfall', additionalCardText: '2 Goblin (tmh3) [8]', printingOverrides: [printing] };
+    expect(read(tokens)).toMatchObject(tokens);
+    expect(read({ ...tokens, printingOverrides: [{ ...printing, tokenBacks: [{ ...back, quantity: 0 }] }] })).toBeNull();
+    expect(printArtOverridesAfterSave([printing], [{ selectionKey: 'another-card', scryfallId: 'another-printing' }], 'scryfall', '')).toEqual([printing]);
+  });
   it('retains intent when transport or authorization can prevent an accepted receipt from being read', () => {
     for (const error of [new Error('offline'), { status: 401 }, { status: 403 }, { status: 408 }, { status: 429 }, { status: 500 }, { status: 503 }]) {
       expect(rejectedPrintCreation(error)).toBe(false);

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useModalLayer } from '../lib/useModalLayer';
 import { getSnapshot } from '../lib/api';
 import { printTokenSourceCards } from '../lib/printTokenSelection';
+import { canPairPrintTokens, editPrintTokenPair, suggestPrintTokenPairs } from '../lib/printTokenPairs';
 import { relatedPrintTokens, searchPrintTokens } from '../lib/printTokens';
 import './PrintArtPicker.css';
 
@@ -19,7 +20,31 @@ async function relatedChoices(source, signal) {
   return { choices: await relatedPrintTokens(cards, { signal }), hasMore: false };
 }
 
-export default function PrintTokenPicker({ source, tokensOnly = false, initialSelections = [], initialDoubleSided = true, onAdd, onClose }) {
+const tokenPrinting = token => `${token.setCode.toUpperCase()} #${token.collectorNumber}`;
+const tokenLabel = token => `${token.faces[0].name} (${tokenPrinting(token)})`;
+
+function TokenPairOptions({ pair, edit, tokens, onEdit }) {
+  const front = tokenLabel(pair.front);
+  const options = [...new Map([...tokens, ...(pair.back ? [pair.back] : [])].map(token => [token.id, token])).values()]
+    .filter(token => canPairPrintTokens(pair.front, token));
+  const back = pair.back ? tokenLabel(pair.back) : pair.nativeBack ? pair.front.faces[1].name : 'Single-sided';
+  return <li>
+    <strong>{pair.quantity}×</strong>
+    <dl><div><dt>Front</dt><dd>{front}</dd></div><div><dt>Back</dt><dd>{back}</dd></div></dl>
+    {!pair.back && !pair.nativeBack && <p>Search for a different token to add a back.</p>}
+    {options.length > 0 && <label className="print-list-name">Choose back<select aria-label={`Back for ${front}`} value={edit?.back?.id || ''} onChange={event => {
+      const replacement = options.find(token => token.id === event.target.value);
+      onEdit(pair.key, replacement && { front: pair.front, back: replacement });
+    }}><option value="">Use automatic pairing</option>
+      {options.map(token => <option key={token.id} value={token.id}>{tokenLabel(token)}</option>)}
+    </select></label>}
+    {pair.back && <button type="button" className="btn btn-secondary btn-sm" aria-label={`Swap sides of ${front} and ${back}`}
+      onClick={() => onEdit(pair.key, { front: pair.back, back: pair.front })}>Swap sides</button>}
+  </li>;
+}
+
+export default function PrintTokenPicker({ source, tokensOnly = false, initialSelections = [], initialDoubleSided = true,
+  initialPairEdits = {}, initialPairCandidates = [], onAdd, onClose }) {
   const panel = useRef(null);
   const heading = useId();
   useModalLayer(onClose, { containerRef: panel });
@@ -29,12 +54,18 @@ export default function PrintTokenPicker({ source, tokensOnly = false, initialSe
   const [response, setResponse] = useState(null);
   const [chosen, setChosen] = useState(() => new Map(initialSelections.map(selection => [selection.token.id, selection])));
   const [doubleSided, setDoubleSided] = useState(initialDoubleSided);
+  const [pairEdits, setPairEdits] = useState(initialPairEdits);
+  const [pairCandidates, setPairCandidates] = useState(() => new Map(initialPairCandidates.map(token => [token.id, token])));
   const [applyError, setApplyError] = useState('');
   const result = response?.request === request ? response : null;
   const shown = result?.choices || [];
   const selections = [...chosen.values()];
   const total = selections.reduce((sum, item) => sum + (item.quantity ?? 0), 0);
   const invalid = total > 250 || selections.some(item => !Number.isInteger(item.quantity) || item.quantity < 1);
+  const suggestions = invalid ? [] : suggestPrintTokenPairs(selections, [...pairCandidates.values()], doubleSided);
+  const pairs = suggestions.map(pair => doubleSided ? editPrintTokenPair(pair, pairEdits[pair.key]) : pair);
+  const physicalCount = pairs.reduce((sum, pair) => sum + pair.quantity, 0);
+  const pairChoices = [...selections.map(({ token }) => token), ...shown];
   const action = tokensOnly ? 'Review' : 'Add';
 
   useEffect(() => {
@@ -44,7 +75,11 @@ export default function PrintTokenPicker({ source, tokensOnly = false, initialSe
     const timer = setTimeout(() => controller.abort(), 30000);
     const options = { signal: controller.signal, allPrintings: request.allPrintings };
     const lookup = request.related ? relatedChoices(source, controller.signal) : searchPrintTokens(request.query, request.page, options);
-    lookup.then(data => { if (active) setResponse({ request, ...data }); })
+    lookup.then(data => {
+      if (!active) return;
+      setResponse({ request, ...data });
+      setPairCandidates(previous => new Map([...previous, ...data.choices.map(token => [token.id, token])]));
+    })
       .catch(error => {
         if (active) setResponse({ request, error: controller.signal.aborted ? 'Loading tokens timed out. Try again.' : error.message });
       }).finally(() => clearTimeout(timer));
@@ -74,8 +109,20 @@ export default function PrintTokenPicker({ source, tokensOnly = false, initialSe
   }
 
   function apply() {
-    try { onAdd(selections, { doubleSided }); }
+    const savedEdits = Object.fromEntries(pairs.filter(pair => pairEdits[pair.key]).map(pair => [pair.key, pairEdits[pair.key]]));
+    const savedCandidates = new Map(suggestions.filter(pair => pair.back && !chosen.has(pair.back.id)).map(pair => [pair.back.id, pair.back]));
+    try { onAdd(selections, { doubleSided, pairs, pairEdits: savedEdits, pairCandidates: [...savedCandidates.values()] }); }
     catch (error) { setApplyError(error.message); }
+  }
+
+  function updatePair(key, value) {
+    setApplyError('');
+    setPairEdits(previous => {
+      const next = { ...previous };
+      if (value) next[key] = value;
+      else delete next[key];
+      return next;
+    });
   }
 
   return createPortal(<div className="print-art-picker-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -104,7 +151,7 @@ export default function PrintTokenPicker({ source, tokensOnly = false, initialSe
           <button type="button" className="btn btn-secondary btn-sm" disabled={shown.every(token => !chosen.has(token.id))} onClick={() => selectTokens(shown, false)}>Clear shown</button>
         </div>}
         <ul>{shown.map(token => {
-          const printing = `${token.setCode.toUpperCase()} #${token.collectorNumber}`;
+          const printing = tokenPrinting(token);
           const stats = token.power !== '' && token.toughness !== '' ? `${token.power}/${token.toughness}` : '';
           const selection = chosen.get(token.id);
           return <li key={token.id} className={selection ? 'print-token-choice-selected' : undefined}>
@@ -132,9 +179,14 @@ export default function PrintTokenPicker({ source, tokensOnly = false, initialSe
           <ul>{selections.map(({ token, quantity }) => <li key={token.id}>{quantity}{quantity != null && '× '} {token.name} ({token.setCode.toUpperCase()} #{token.collectorNumber}) <button type="button" className="print-text-button" onClick={() => selectTokens([token], false)} aria-label={`Remove ${token.name} (${token.setCode.toUpperCase()} #${token.collectorNumber})`}>Remove</button></li>)}</ul>
         </details>}
         <label className="print-panel-check"><input type="checkbox" checked={doubleSided} onChange={event => { setDoubleSided(event.target.checked); setApplyError(''); }} />Print tokens double-sided</label>
+        {doubleSided && physicalCount > 0 && <details className="print-token-pairings">
+          <summary>Customize fronts and backs <span>· {physicalCount} {physicalCount === 1 ? 'card' : 'cards'}</span></summary>
+          <p>Pairs are assigned automatically. Choosing a different back replaces that side of the pair.</p>
+          <ul>{pairs.map(pair => <TokenPairOptions key={pair.key} pair={pair} edit={pairEdits[pair.key]} tokens={pairChoices} onEdit={updatePair} />)}</ul>
+        </details>}
         {invalid && <p role="alert">Choose positive whole quantities, up to 250 copies per batch.</p>}
         {applyError && <p role="alert">{applyError}</p>}
-        <button type="button" className="btn btn-primary" disabled={invalid || !total} onClick={apply}>{!invalid && total > 0 ? `${action} ${total} ${total === 1 ? 'token' : 'tokens'}` : `${action} selected tokens`}</button>
+        <button type="button" className="btn btn-primary" disabled={invalid || !physicalCount} onClick={apply}>{physicalCount > 0 ? `${action} ${physicalCount} ${physicalCount === 1 ? 'token' : 'tokens'}` : `${action} selected tokens`}</button>
       </footer>
     </section>
   </div>, document.body);

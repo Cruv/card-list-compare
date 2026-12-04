@@ -151,7 +151,35 @@ describe('immutable print image preparation', () => {
     expect(value).toHaveLength(2);
     expect(value.every(copy => copy.front.source === 'scryfall' && copy.back.identifier === 'resolved-card')).toBe(true);
     expect(value[0].front.sha256).toBe(value[1].back.sha256);
+    expect(value[0].back).not.toHaveProperty('sourceFace');
     expect(fetch).not.toHaveBeenCalled();
+  });
+  it('freezes each exact token back identity when several copies share the same front', async () => {
+    const frontId = 'a1111111-1111-4111-8111-111111111111';
+    const vampireId = 'b1111111-1111-4111-8111-111111111111';
+    const clueId = 'c1111111-1111-4111-8111-111111111111';
+    const makePair = (identifier, name, collectorNumber) => ({
+      displayName: 'Treasure', setCode: 'fixture', collectorNumber: '1', quantity: 1, artSource: 'scryfall',
+      scryfallId: frontId, requestedScryfallId: frontId, isDFC: true, faceNames: ['Treasure', name], errors: [],
+      faces: [{ face: 'front', identifier: frontId, name: 'Treasure', status: 'ready' },
+        { face: 'back', sourceFace: 'front', identifier, name, setCode: 'fixture', collectorNumber, status: 'ready' }],
+    });
+    const pairs = [makePair(vampireId, 'Vampire', '2'), makePair(clueId, 'Clue', '3')];
+    const frontBytes = distinctPng(1), vampireBytes = distinctPng(2), clueBytes = distinctPng(3);
+    scryfall.downloadCardImagesWithCache.mockResolvedValue({ failures: [], images: [
+      { filename: '0001_Card_1_front.png', buffer: frontBytes }, { filename: '0001_Card_2_back.png', buffer: vampireBytes },
+      { filename: '0002_Card_1_front.png', buffer: frontBytes }, { filename: '0002_Card_2_back.png', buffer: clueBytes },
+    ] });
+    const copies = await preparePrintImages(plan({ version: 2, readyToGenerate: true, resolvedCards: pairs }), dir);
+    expect(copies.map(copy => copy.front)).toMatchObject([{ identifier: frontId, name: 'Treasure' }, { identifier: frontId, name: 'Treasure' }]);
+    expect(copies.map(copy => copy.back)).toMatchObject([
+      { face: 'back', identifier: vampireId, sourceFace: 'front', name: 'Vampire', setCode: 'fixture', collectorNumber: '2' },
+      { face: 'back', identifier: clueId, sourceFace: 'front', name: 'Clue', setCode: 'fixture', collectorNumber: '3' },
+    ]);
+    expect(copies.map(copy => readFileSync(copy.back.path))).toEqual([vampireBytes, clueBytes]);
+    expect(copies[0].front.path).toBe(copies[1].front.path);
+    expect(readdirSync(join(dir, 'images'))).toHaveLength(3);
+    expect(scryfall.fetchCardImageUrls).not.toHaveBeenCalled();
   });
   it('rejects a missing physical-copy face even if a caller reports no download failures', async () => {
     scryfall.downloadCardImagesWithCache.mockResolvedValue({ failures: [], images: [{ filename: '0001_Card_1_front.png', buffer: PNG }] });
@@ -205,6 +233,21 @@ describe('frozen artwork for an alternate layout', () => {
     const row = { id: 'source-fixture', user_id: 17, manifest_json, manifest_sha256: digest(manifest_json) };
     return { row, original, cache, copyDir, copies };
   }
+  const pairedToken = { name: 'Vampire', setCode: 'tmkm', collectorNumber: '9',
+    identifier: '904c821f-247d-4c16-96ee-03bed3545dee', sourceFace: 'front' };
+  const pinnedTokenUrl = 'https://cards.scryfall.io/front/pinned-token.png';
+  const refreshedTokenUrl = 'https://cards.scryfall.io/front/refreshed-token.png';
+  function tokenFixture() {
+    const { row, original, cache, copyDir } = fixture();
+    const manifest = JSON.parse(row.manifest_json);
+    for (const copy of manifest.copies) Object.assign(copy.back, pairedToken);
+    manifest.plan.resolvedCards.unshift({ scryfallId: id, imageUrls: { front: urls.front, back: pinnedTokenUrl },
+      faces: [{ face: 'back', ...pairedToken }] });
+    row.manifest_json = JSON.stringify(manifest);
+    row.manifest_sha256 = digest(row.manifest_json);
+    rmSync(join(original, manifest.copies[0].back.fileName));
+    return { row, original, cache, copyDir, copies: manifest.copies };
+  }
   it('verifies and restages identical ordered pairs without touching the source or provider', async () => {
     const { row, original, cache, copyDir, copies } = fixture();
     const preview = await inspectFrozenPrintArtwork(row, original, cache);
@@ -228,6 +271,30 @@ describe('frozen artwork for an alternate layout', () => {
     expect(readFileSync(prepared[0].front.path)).toEqual(originalFront);
     expect(readFileSync(prepared[0].back.path)).toEqual(originalBack);
     expect(readdirSync(join(original, 'images'))).toEqual([]);
+  });
+  it('rebuilds a missing token back only from its reviewed front or exact provider printing', async () => {
+    const { row, original, cache, copyDir, copies } = tokenFixture();
+    fetch.mockImplementation(async url => new Response(url === refreshedTokenUrl ? originalBack : distinctPng(3),
+      { headers: { 'Content-Type': 'image/png' } }));
+    scryfall.fetchCardImageUrls.mockResolvedValue([{ scryfallId: pairedToken.identifier,
+      imageUrls: { front: refreshedTokenUrl, back: urls.back } }]);
+    const restored = await prepareFrozenPrintImages(row, original, cache, copyDir);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([pinnedTokenUrl, refreshedTokenUrl]);
+    expect(scryfall.fetchCardImageUrls).toHaveBeenCalledExactlyOnceWith([{
+      requestedScryfallId: pairedToken.identifier, displayName: pairedToken.name, setCode: pairedToken.setCode,
+      collectorNumber: pairedToken.collectorNumber, quantity: 1,
+    }], expect.objectContaining({ allowIncomplete: true }));
+    expect(restored[0].back).toMatchObject(copies[0].back);
+    expect(readFileSync(restored[0].back.path)).toEqual(originalBack);
+    expect(readdirSync(join(original, 'images'))).toEqual([copies[0].front.sha256 + '.png']);
+  });
+  it('names the affected back token and refuses changed bytes even for the correct provider ID', async () => {
+    const { row, original, cache, copies } = tokenFixture();
+    fetch.mockImplementation(async () => new Response(distinctPng(3), { headers: { 'Content-Type': 'image/png' } }));
+    scryfall.fetchCardImageUrls.mockResolvedValue([{ scryfallId: pairedToken.identifier, imageUrls: { front: refreshedTokenUrl } }]);
+    const reviewed = await inspectFrozenPrintArtwork(row, original, cache);
+    expect(reviewed.failures).toEqual([{ displayName: pairedToken.name, setCode: pairedToken.setCode, collectorNumber: pairedToken.collectorNumber,
+      face: 'back', quantity: 2, copyIds: copies.map(copy => copy.id), reason: expect.stringContaining('provider returned different artwork bytes') }]);
   });
   it('rejects different bytes from the exact MPC identifier and reports the affected face', async () => {
     const { row, original, cache, copyDir, copies } = fixture({ saved: false, retained: true, frontSource: 'saved-mpc' });
