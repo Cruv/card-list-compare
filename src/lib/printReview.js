@@ -80,22 +80,22 @@ export function printArtOverridesAfterSave(overrides, choices, artSource, additi
   const parsed = parse(additionalText);
   const extras = new Set([...parsed.mainboard.values(), ...(includeSideboard ? parsed.sideboard.values() : [])].map(printCardKey));
   const savedKeys = new Set(choices.map(({ selectionKey }) => selectionKey));
-  const next = new Map(overrides.map(({ selectionKey, scryfallId }) => [selectionKey, scryfallId]));
+  const next = new Map(overrides.map(choice => [choice.selectionKey, choice]));
   // Saved deck rows use their new exact printing. MPC still needs a
   // Scryfall override, and extra copies can still use the choice at the old key.
   // Keep explicit batch choices when a saved printing merges into their key.
   if (artSource === 'saved-mpc') {
     for (const { selectionKey, scryfallId } of choices) {
-      if (!next.has(selectionKey)) next.set(selectionKey, scryfallId);
+      if (!next.has(selectionKey)) next.set(selectionKey, { selectionKey, scryfallId });
     }
   }
   for (const { previousSelectionKey, selectionKey, scryfallId } of choices) {
     if (previousSelectionKey !== selectionKey && !savedKeys.has(previousSelectionKey)
       && extras.has(previousSelectionKey) && !next.has(previousSelectionKey)) {
-      next.set(previousSelectionKey, scryfallId);
+      next.set(previousSelectionKey, { selectionKey: previousSelectionKey, scryfallId });
     }
   }
-  return Array.from(next, ([selectionKey, scryfallId]) => ({ selectionKey, scryfallId }));
+  return [...next.values()];
 }
 
 /** Return original plan indexes: display filtering never changes printable copies. */
@@ -106,7 +106,8 @@ export function printReviewIndexes(plan, options = {}, ownershipRows = []) {
     const ownership = ownershipRows[card.index]?.ownership;
     const status = !ownership ? 'unknown' : !ownership.hasOriginal ? 'missing' : ownership.incomingOnly ? 'incoming' : 'owned';
     const sides = typeof card.isDFC !== 'boolean' ? 'unresolved' : card.isDFC ? 'double' : 'single';
-    return (!query || `${card.displayName} ${card.setCode || ''} ${card.collectorNumber || ''}`.toLocaleLowerCase().includes(query))
+    const names = card.faces?.map(face => face.name).filter(Boolean).join(' ') || '';
+    return (!query || `${card.displayName} ${card.setCode || ''} ${card.collectorNumber || ''} ${names}`.toLocaleLowerCase().includes(query))
       && (!options.sides || options.sides === 'all' || options.sides === sides)
       && (!options.ownership || options.ownership === 'all' || options.ownership === status);
   });
@@ -149,6 +150,17 @@ export function loadPrintCreationIntent(storage, key) {
   } catch { return null; }
 }
 
+const validSelectionKey = key => typeof key === 'string' && key.length > 0 && key.length <= 1000;
+const validScryfallId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
+
+function validTokenBacks(item) {
+  if (item.tokenBacks === undefined) return true;
+  return !!item.tokenSides && Array.isArray(item.tokenBacks) && item.tokenBacks.length > 0 && item.tokenBacks.length <= 250
+    && item.tokenBacks.every(back => back && validSelectionKey(back.selectionKey) && validScryfallId(back.scryfallId)
+      && Number.isSafeInteger(back.quantity) && back.quantity > 0)
+    && item.tokenBacks.reduce((total, back) => total + back.quantity, 0) <= 250;
+}
+
 function validSelectionOptions(value) {
   return (value.paperSize === undefined || isPrintPaperSize(value.paperSize))
     && (value.printPreset === undefined || matchesPrintPreset(value.printPreset, value.paperSize))
@@ -158,11 +170,10 @@ function validSelectionOptions(value) {
     && (value.excludeBasicLands === undefined || typeof value.excludeBasicLands === 'boolean')
     && (value.additionalCardText === undefined || (typeof value.additionalCardText === 'string' && value.additionalCardText.length <= 100000))
     && (value.excludedCards === undefined || (Array.isArray(value.excludedCards) && value.excludedCards.length <= 1000
-      && value.excludedCards.every(key => typeof key === 'string' && key.length > 0 && key.length <= 1000)))
+      && value.excludedCards.every(validSelectionKey)))
     && (value.printingOverrides === undefined || (Array.isArray(value.printingOverrides) && value.printingOverrides.length <= 250
-      && value.printingOverrides.every(item => item && typeof item.selectionKey === 'string' && item.selectionKey.length > 0 && item.selectionKey.length <= 1000
-        && typeof item.scryfallId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(item.scryfallId)
-        && (item.tokenSides === undefined || item.tokenSides === 'both' || item.tokenSides === 'front'))));
+      && value.printingOverrides.every(item => item && validSelectionKey(item.selectionKey) && validScryfallId(item.scryfallId)
+        && (item.tokenSides === undefined || item.tokenSides === 'both' || item.tokenSides === 'front') && validTokenBacks(item))));
 }
 
 function validComparison(value) {

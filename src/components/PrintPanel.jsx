@@ -347,13 +347,14 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     return () => { controller.abort(); clearTimeout(timer); };
   }, [activeView, deckId, standalone, focusedJobId, visible, refreshRevision]);
 
-  function clearDeckSelection() {
+  function clearDeckSelection(nextSourceText = '') {
     setExcludedCards([]);
     setRemovedCards([]);
     setPrintingOverrides(previous => {
       if (!previous.length) return previous;
       const extraKeys = new Set(printTokenSourceCards(additionalCardText, true).map(printCardKey));
-      return previous.filter(item => extraKeys.has(item.selectionKey));
+      const sourceKeys = new Set(printTokenSourceCards(nextSourceText, true).map(printCardKey));
+      return previous.filter(item => extraKeys.has(item.selectionKey) || (item.tokenSides && sourceKeys.has(item.selectionKey)));
     });
     setPendingArt([]);
     setDeckArtConflict(false);
@@ -379,7 +380,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     setter(value);
     setReviewDirty(true);
     if (!keepReview) { setPlan(null); setEditingSource(true); }
-    if (!keepReview && !tokensOnly) clearDeckSelection();
+    if (!keepReview && !tokensOnly) clearDeckSelection(setter === setCardText ? value : undefined);
     setError('');
     setNotice(!keepReview && deckArtChoices.length ? 'Staged deck art was cleared because the source changed.' : '');
     requestRef.current = null;
@@ -454,12 +455,12 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     setTokenPicker({ source });
   }
 
-  function includeTokens(choices, { doubleSided }) {
+  function includeTokens(choices, { doubleSided, pairs, pairEdits, pairCandidates }) {
     if (busy || requestRef.current) return;
     if (tokensOnly) {
       if (tokenPicker.source.snapshotId !== targetId) throw new Error('The deck version changed. Reopen the picker for the current version.');
-      const { text, printingOverrides } = addPrintTokens('', choices, [], [], { doubleSided });
-      const next = { ...EMPTY_TOKEN_DRAFT, snapshotId: tokenPicker.source.snapshotId, text, printingOverrides, selections: choices, doubleSided };
+      const { text, printingOverrides } = addPrintTokens('', choices, [], [], { doubleSided, pairs });
+      const next = { ...EMPTY_TOKEN_DRAFT, snapshotId: tokenPicker.source.snapshotId, text, printingOverrides, selections: choices, doubleSided, pairEdits, pairCandidates };
       change(setTokenDraft, next, true);
       setTarget(String(next.snapshotId));
       setTokenPicker(null);
@@ -467,11 +468,12 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       return;
     }
     const seedList = standalone && !comparison && !cardText.trim();
-    const updated = addPrintTokens(seedList ? cardText : additionalCardText, choices, printingOverrides, pendingArt, { doubleSided });
+    const otherText = standalone ? seedList ? additionalCardText : cardText : '';
+    const updated = addPrintTokens(seedList ? cardText : additionalCardText, choices, printingOverrides, pendingArt, { doubleSided, pairs, otherText });
     change(seedList ? setCardText : setAdditionalCardText, updated.text, true);
     setPrintingOverrides(updated.printingOverrides);
     setTokenPicker(null);
-    const count = choices.reduce((sum, { quantity }) => sum + quantity, 0);
+    const count = pairs.reduce((sum, { quantity }) => sum + quantity, 0);
     setNotice(`${count} ${count === 1 ? 'token copy' : 'token copies'} added to ${seedList ? 'Cards to print' : 'Extra cards'}.`);
   }
 
@@ -960,7 +962,8 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     {selectedArtCard && <PrintArtPicker card={selectedArtCard} currentScryfallId={selectedArtChoice?.scryfallId || printingOverrides.find(item => item.selectionKey === selectedArtCard.selectionKey)?.scryfallId || selectedArtCard.scryfallId} stagedSaveToDeck={selectedArtChoice?.saveToDeck} onChoose={pickArt} onClose={() => setSelectedArtCard(null)} canSaveToDeck={canSaveArtToDeck} disabled={busy || creationPending || newDeckVersionNeedsReview} />}
     {tokenPicker && <PrintTokenPicker source={tokenPicker.source} tokensOnly={tokensOnly}
       initialSelections={tokensOnly ? tokenDraft.selections?.filter(({ token }) => !tokenDraft.excludedCards.includes(printCardKey(token))) : undefined}
-      initialDoubleSided={tokensOnly ? tokenDraft.doubleSided : undefined} onAdd={includeTokens} onClose={() => setTokenPicker(null)} />}
+      initialDoubleSided={tokensOnly ? tokenDraft.doubleSided : undefined} initialPairEdits={tokensOnly ? tokenDraft.pairEdits : undefined}
+      initialPairCandidates={tokensOnly ? tokenDraft.pairCandidates : undefined} onAdd={includeTokens} onClose={() => setTokenPicker(null)} />}
     {regeneratingJob && <PrintRegenerationDialog job={regeneratingJob} deckId={deckId} availablePaper={availablePaper} availableFoilProfiles={availableFoilProfiles} onClose={() => setRegeneratingJob(null)} onCreated={showRegeneratedJob} />}
   </div>;
 }

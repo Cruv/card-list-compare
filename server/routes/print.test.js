@@ -1172,6 +1172,31 @@ describe('saved-deck token-only batches', () => {
     }
     expect(db.get('SELECT COUNT(*) AS count FROM print_jobs').count).toBe(0);
   });
+
+  it('binds the saved token pairings and quantities to the reviewed hash and replays the accepted request without a provider lookup', async () => {
+    services.fetchCardImageUrls.mockImplementation(async cards => lookup(cards));
+    const requestBody = quantity => ({ ...selection, additionalCardText: '2 Treasure (TMKM) [8]',
+      printingOverrides: [{ ...chosen(treasure, treasureId), tokenBacks: [{
+        scryfallId: goblinId, selectionKey: printCardKey(goblin), quantity,
+      }] }] });
+    const body = requestBody(1);
+    const { plan } = await (await review(body)).json();
+    expect(plan).toMatchObject({ readyToGenerate: true, totalCopies: 2, ordinaryCopies: 1, doubleFacedCopies: 1,
+      resolvedCards: [{ faces: [{ identifier: treasureId }, { identifier: goblinId, sourceFace: 'front' }] }, { isDFC: false }] });
+    const createOptions = { idempotencyKey: crypto.randomUUID(), expectedPlanHash: plan.planHash };
+    expect((await request('/api/decks/1/print-jobs', { method: 'POST', body: { ...requestBody(2), ...createOptions } })).status).toBe(409);
+    const post = { ...body, ...createOptions };
+    const created = await request('/api/decks/1/print-jobs', { method: 'POST', body: post });
+    expect(created.status).toBe(202);
+    const { job } = await created.json();
+    const frozen = JSON.parse(db.get('SELECT plan_json FROM print_jobs WHERE id = ?', [job.id]).plan_json);
+    expect(frozen.resolvedCards).toEqual(plan.resolvedCards);
+    services.fetchCardImageUrls.mockClear().mockRejectedValue(new Error('Metadata offline'));
+    const repeated = await request('/api/decks/1/print-jobs', { method: 'POST', body: post });
+    expect(repeated.status).toBe(200);
+    expect((await repeated.json()).job.id).toBe(job.id);
+    expect(services.fetchCardImageUrls).not.toHaveBeenCalled();
+  });
 });
 
 describe('standalone print lists', () => {

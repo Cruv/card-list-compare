@@ -254,7 +254,8 @@ function buildAlternateLayout(source, selection) {
 const frozenPrintingKey = card => json([card.displayName, card.setCode, card.collectorNumber, card.scryfallId]);
 
 function alternateReviewedCards(copies, sourceCards, failures) {
-  const sourceByPrinting = new Map((Array.isArray(sourceCards) ? sourceCards : []).map(card => [frozenPrintingKey(card), card]));
+  const sourceByPrinting = new Map((Array.isArray(sourceCards) ? sourceCards : [])
+    .filter(card => !card.faces?.some(face => face.sourceFace === 'front')).map(card => [frozenPrintingKey(card), card]));
   const failuresByCopyFace = new Map(failures.flatMap(result => result.copyIds.map(id => [json([id, result.face]), result.reason])));
   const byArtwork = new Map();
   for (const copy of copies) {
@@ -262,13 +263,13 @@ function alternateReviewedCards(copies, sourceCards, failures) {
     const sides = copy.back ? ['front', 'back'] : ['front'];
     const key = json([printing, ...sides.map(side => {
       const image = copy[side];
-      return [image?.source, image?.identifier, image?.sha256, image?.size];
+      return [image?.source, image?.identifier, image?.sha256, image?.size, ...(image?.sourceFace ? [image.sourceFace] : [])];
     })]);
     let card = byArtwork.get(key);
     if (!card) {
       const original = sourceByPrinting.get(printing);
       const faces = sides.map((face, index) => ({ face,
-        name: original?.faces?.find(value => value.face === face)?.name || original?.faceNames?.[index] || (face === 'front' ? copy.displayName : null),
+        name: copy[face]?.name || original?.faces?.find(value => value.face === face)?.name || original?.faceNames?.[index] || (face === 'front' ? copy.displayName : null),
         source: copy[face]?.source || null, identifier: copy[face]?.identifier || null, status: 'ready', error: null }));
       card = { selectionKey: sha256(key), displayName: copy.displayName, setCode: copy.setCode, collectorNumber: copy.collectorNumber,
         scryfallId: copy.scryfallId, oracleId: copy.oracleId, isDFC: !!copy.back, faces, quantity: 0 };
@@ -322,7 +323,7 @@ export function createAlternatePrintLayout(userId, deckId, sourceJobId, request)
   return savePrintRequest(userId, deckId, plan, { requestKey, requestHash, sourceJobId });
 }
 
-function assertRenderedArtwork(copies, images) {
+function assertRenderedArtwork(copies, images, regenerating) {
   if (!Array.isArray(images) || images.length !== copies.length) throw printError('The PDF generator did not acknowledge every saved physical card copy', 409);
   const expected = new Map(copies.map(copy => [copy.id, copy]));
   for (const image of images) {
@@ -330,7 +331,7 @@ function assertRenderedArtwork(copies, images) {
     if (!saved) throw printError('The PDF generator reported an unexpected physical card copy', 409);
     for (const face of ['front', 'back']) {
       if (!!image[face] !== !!saved[face] || image[face]?.sha256 !== saved[face]?.sha256) {
-        throw printError(`Cannot regenerate PDFs. ${saved.displayName}, ${face}: the staged artwork changed during PDF generation`, 409);
+        throw printError(`Cannot ${regenerating ? 'regenerate' : 'generate'} PDFs. ${saved[face]?.name || saved.displayName}, ${face}: the staged artwork changed during PDF generation`, 409);
       }
     }
     expected.delete(image.id);
@@ -418,10 +419,10 @@ export async function processNextPrintJob() {
     if (generated.foilProfile !== color.foilProfile) {
       throw printError('The PDF generator did not confirm the requested foil color profile', 409);
     }
-    if (row.source_job_id) {
-      if (generated.recipe?.id !== plan.targetRecipeId) throw printError('The PDF generator returned a different paper recipe. Open the source batch and review the layout again.', 409);
-      assertRenderedArtwork(copies, generated.images);
+    if (row.source_job_id && generated.recipe?.id !== plan.targetRecipeId) {
+      throw printError('The PDF generator returned a different paper recipe. Open the source batch and review the layout again.', 409);
     }
+    if (row.source_job_id || copies.some(copy => copy.back?.sourceFace === 'front')) assertRenderedArtwork(copies, generated.images, !!row.source_job_id);
     if (totalStorage(jobDir(row.id)) > MAX_PRINT_JOB_BYTES) throw printError('Generated job exceeds the 2 GiB storage limit', 507);
     let outputBytes = 0;
     if (!Array.isArray(generated.artifacts) || generated.artifacts.length > MAX_PRINT_ARTIFACTS) throw printError('Generator returned too many artifacts', 500);

@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## Multi-use token pairs
+
+- v2.74.0 starts at `bc97380`. The token picker pairs different exact token printings on one card and lets the user swap sides or choose a different back. The review counts physical copies, shows the actual front and back and preserves native double-sided artwork by default.
+- New pair choices are part of the reviewed request. The manifest preserves each printing, provider face and artwork hash through retries and alternate layout generation. The v2.73.0 repeat-art plan hash remains compatible.
+- The [duplex calibration proposal](ROADMAP.md#duplex-calibration-sheet) tracks a separate two-page alignment and bleed proof. It has no effect on printer settings, calibration flags or saved artwork.
+
 ## Bulk token printing and Dahle guide defaults
 
 - v2.73.0 starts at `34f3c41`. The token picker selects multiple exact printings with one copy each, keeps selections across search results, and starts with double-sided printing. Single-faced tokens repeat the same artwork on the back. Two-faced tokens keep their matching faces.
