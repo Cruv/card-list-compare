@@ -35,7 +35,7 @@ export class ImageCompletenessError extends Error {
       const printing = f.setCode ? ` (${f.setCode}${f.collectorNumber ? ` #${f.collectorNumber}` : ''})` : '';
       return `${f.quantity}x ${f.displayName}${printing} — ${f.face}: ${f.reason}`;
     });
-    super(`Image download incomplete; no ZIP was created. ${details.join('; ')}`);
+    super(`Could not prepare all requested artwork. ${details.join('; ')}`);
     this.name = 'ImageCompletenessError';
     this.failures = failures;
   }
@@ -288,7 +288,7 @@ export function fetchFrozenScryfallImage(value, signal) {
  * downloadedImages counts all completed faces, including the cachedImages subset.
  * Only complete cards enter images, and failures prevent callers publishing the ZIP.
  */
-async function downloadImages(cards, cache, progressCallback) {
+async function downloadImages(cards, cache, progressCallback, signal) {
   validateCopies(cards);
   const images = [];
   const failures = [];
@@ -312,6 +312,7 @@ async function downloadImages(cards, cache, progressCallback) {
     const formats = {};
     let allCached = true;
     for (const face of card.isDFC ? ['front', 'back'] : ['front']) {
+      signal?.throwIfAborted();
       const cacheFace = face === 'back' ? 'back' : null;
       const url = card.imageUrls?.[face];
       const printingId = (face === 'back' && pairedBackId) || card.requestedScryfallId;
@@ -332,7 +333,7 @@ async function downloadImages(cards, cache, progressCallback) {
         const wasCached = !!buffer;
         if (!buffer) {
           allCached = false;
-          buffer = await fetchSingleImage(url, availableBytes);
+          buffer = await fetchSingleImage(url, availableBytes, { signal });
           format = imageFormat(buffer);
           if (cardCache) {
             if (card.setCode && card.collectorNumber) cardCache.cacheImage(card.setCode, card.collectorNumber, cacheFace, buffer);
@@ -351,6 +352,7 @@ async function downloadImages(cards, cache, progressCallback) {
         // The remaining copies reuse this image even when the first copy was fetched.
         cachedImages += wasCached ? card.quantity : card.quantity - 1;
       } catch (error) {
+        signal?.throwIfAborted();
         allCached = false;
         failures.push(failure(card, face, error.message));
       }
@@ -378,6 +380,6 @@ export async function downloadCardImages(cardsWithUrls, progressCallback) {
 }
 
 /** Download with the shared persistent disk cache. */
-export async function downloadCardImagesWithCache(cardsWithUrls, progressCallback) {
-  return downloadImages(cardsWithUrls, await import('./imageCache.js'), progressCallback);
+export async function downloadCardImagesWithCache(cardsWithUrls, progressCallback, signal) {
+  return downloadImages(cardsWithUrls, await import('./imageCache.js'), progressCallback, signal);
 }

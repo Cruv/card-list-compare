@@ -106,7 +106,7 @@ email-verification and password-reset tokens are stored
 as **SHA-256 hashes** (raw token emailed).
 **Why.** The server refuses to start on a weak/missing secret (v2.40.3), so a defaulted
 secret can't sign forgeable tokens. Hashing the email tokens means a DB read can't replay
-them. Session invalidation uses `password_changed_at` vs the token `iat`.
+them. Each new token carries a durable account session version. Older tokens use their UTC issue time until the next revocation.
 **Cost.** Rotating `JWT_SECRET` logs everyone out (intended on a leak). Token-in-localStorage
 is mitigated by the CSP (v2.40.x infra). Full model: `SECURITY.md`.
 **Where.** `server/lib/jwtSecret.js`, `server/lib/tokens.js`, `server/middleware/auth.js`,

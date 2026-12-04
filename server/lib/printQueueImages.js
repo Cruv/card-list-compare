@@ -55,8 +55,10 @@ async function mpcImage(identifier, signal) {
 }
 
 /** Fetch all art, then freeze one hash-addressed source image and per-copy pairing. */
-export async function preparePrintImages(plan, jobDir, onProgress) {
-  const resolved = plan.version >= 2 ? plan.resolvedCards : await fetchCardImageUrls(plan.cards);
+export async function preparePrintImages(plan, jobDir, onProgress, signal) {
+  signal?.throwIfAborted();
+  const resolved = plan.version >= 2 ? plan.resolvedCards : await fetchCardImageUrls(plan.cards, { signal });
+  signal?.throwIfAborted();
   if (plan.version >= 2 && (!plan.readyToGenerate || !Array.isArray(resolved)
     || resolved.some(card => !card.scryfallId || card.errors?.length || card.faces?.some(face => face.status !== 'ready')))) {
     throw printError('Reviewed artwork is incomplete. Review a fresh print plan.');
@@ -91,8 +93,15 @@ export async function preparePrintImages(plan, jobDir, onProgress) {
   if (resolved.some(card => !['scryfall', 'saved-mpc'].includes(cardSource(card)))) throw printError('Unsupported reviewed artwork source');
   const scryfallCards = resolved.filter(card => cardSource(card) === 'scryfall');
   const preparedScryfall = new Map();
+  const total = resolved.reduce((count, card) => count + card.quantity * (card.isDFC ? 2 : 1), 0);
+  let downloaded = 0, cached = 0;
+  const report = () => onProgress?.({ phase: 'images', downloaded, cached, total });
   if (scryfallCards.length) {
-    const result = await downloadCardImagesWithCache(scryfallCards, (downloaded, cached, total) => onProgress?.({ phase: 'images', downloaded, cached, total }));
+    const result = await downloadCardImagesWithCache(scryfallCards, (completeFaces, cachedFaces) => {
+      downloaded = completeFaces;
+      cached = cachedFaces;
+      report();
+    }, signal);
     if (result.failures.length) throw new ImageCompletenessError(result.failures);
     const images = new Map();
     for (const image of result.images) {
@@ -137,21 +146,25 @@ export async function preparePrintImages(plan, jobDir, onProgress) {
           // Cache paths/hashes, never image buffers: a whole deck of unique MPC
           // art can exceed a gigabyte. Each response is released after staging.
           let metadata = artCache.get(art.identifier);
+          const wasCached = !!metadata;
           if (!metadata) {
-            metadata = storeImage(await mpcImage(art.identifier), 'saved-mpc', art.identifier, face);
+            metadata = storeImage(await mpcImage(art.identifier, signal), 'saved-mpc', art.identifier, face);
             artCache.set(art.identifier, metadata);
           }
           faces[face] = { ...metadata, face };
+          downloaded += card.quantity;
+          cached += wasCached ? card.quantity : card.quantity - 1;
         } catch (error) {
+          signal?.throwIfAborted();
           failures.push({ displayName: card.displayName, setCode: card.setCode, collectorNumber: card.collectorNumber, quantity: card.quantity, face, reason: error.message });
         }
+        report();
       }
       if (faces.front && (!card.isDFC || faces.back)) {
         for (let quantity = 0; quantity < card.quantity; quantity++) copies.push({ id: String(copies.length + 1).padStart(4, '0'), displayName: card.displayName, setCode: card.setCode, collectorNumber: card.collectorNumber,
           scryfallId: card.scryfallId || null, oracleId: card.oracleId || null, ...faces });
       }
     }
-    onProgress?.({ phase: 'images', downloaded: copies.length, total: plan.totalCopies });
   }
   if (failures.length) throw new ImageCompletenessError(failures);
   if (copies.length !== plan.totalCopies) throw printError(`Image copy count mismatch: expected ${plan.totalCopies}, received ${copies.length}`);

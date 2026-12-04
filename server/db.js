@@ -259,6 +259,10 @@ export async function initDb() {
     // Column already exists — ignore
   }
 
+  if (!all('PRAGMA table_info(users)').some(column => column.name === 'session_version')) {
+    db.run('ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0');
+  }
+
   // Migration: add email_verified column to users (Phase 2 email verification)
   try {
     db.run('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0');
@@ -610,6 +614,11 @@ export async function initDb() {
   for (const column of ['workflow', 'back_request_json', 'cancel_requested', 'cancel_request_id', 'source_job_id']) {
     if (!all('PRAGMA table_info(print_jobs)').some(item => item.name === column)) db.run(`ALTER TABLE print_jobs ADD COLUMN ${column} TEXT`);
   }
+  // Files can be unlinked only after the account and its receipts are durably
+  // deleted. Keep the exact directories to retry if the process stops there.
+  db.run(`CREATE TABLE IF NOT EXISTS print_file_purges (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, job_ids_json TEXT NOT NULL
+  )`);
   // A rolled-back server may resume preparation with a worker that ignores foil color.
   db.run(`CREATE TRIGGER IF NOT EXISTS print_jobs_confirm_foil_profile
     BEFORE UPDATE OF manifest_json ON print_jobs

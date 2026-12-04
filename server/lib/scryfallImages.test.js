@@ -211,6 +211,19 @@ describe('Scryfall lookup completeness', () => {
 });
 
 describe('physical image and face completeness', () => {
+  it('stops image retries and later faces when the preparing job is canceled', async () => {
+    const controller = new AbortController();
+    fetch.mockImplementation(async () => {
+      controller.abort(new Error('Canceled by owner'));
+      return new Response('busy', { status: 429, headers: { 'Retry-After': '30' } });
+    });
+    const { error } = await settle(downloadCardImagesWithCache([
+      resolved({ isDFC: true, imageUrls: { front: 'front.png', back: 'back.png' } }),
+    ], undefined, controller.signal));
+    expect(error?.message).toBe('Canceled by owner');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('counts both DFC faces per copy, preserves pairs, and downloads each URL once', async () => {
     fetch.mockImplementation(async () => image());
     const progress = vi.fn();

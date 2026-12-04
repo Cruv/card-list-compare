@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import bcrypt from 'bcryptjs';
-import { all, get, run, exportDatabase } from '../db.js';
+import { hashPassword } from '../lib/passwords.js';
+import { all, get, run, transaction, exportDatabase } from '../db.js';
 import { requireAuth, requireAdmin, invalidateAuthCache, invalidateAllAuthCache } from '../middleware/auth.js';
-import { validatePassword } from '../middleware/validate.js';
+import { requireIntParam, validatePassword } from '../middleware/validate.js';
 import { purgeUserPrintJobs } from '../lib/printQueue.js';
 
 const router = Router();
@@ -102,15 +102,15 @@ router.get('/users', (req, res) => {
   res.json({ users, total, page, limit });
 });
 
-router.post('/users/:id/reset-password', async (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+router.post('/users/:id/reset-password', async (req, res, next) => {
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   if (userId === req.user.userId) {
     return res.status(400).json({ error: 'Use Account Settings to change your own password' });
   }
 
-  const user = get('SELECT id, username FROM users WHERE id = ?', [userId]);
+  const user = get('SELECT id, username, session_version FROM users WHERE id = ?', [userId]);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   const { newPassword } = req.body;
@@ -119,18 +119,28 @@ router.post('/users/:id/reset-password', async (req, res) => {
     return res.status(400).json({ error: pwError });
   }
 
-  const hash = await bcrypt.hash(newPassword, 10);
-  run("UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?", [hash, userId]);
+  res.locals.resetTarget = user;
+  res.locals.newPasswordHash = await hashPassword(newPassword);
+  next();
+}, requireAuth, requireAdmin, (req, res) => {
+  const user = res.locals.resetTarget;
+  const userId = user.id;
+  const changed = transaction(() => {
+    const updated = run("UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), session_version = session_version + 1 WHERE id = ? AND session_version = ?", [res.locals.newPasswordHash, userId, user.session_version]);
+    if (!updated.changes) return false;
+    run('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0', [userId]);
+    logAdminAction(req.user.userId, req.user.username, 'reset_password', userId, user.username, null);
+    return true;
+  });
+  if (!changed) return res.status(409).json({ error: 'The account changed while resetting its password. Refresh and try again.' });
   invalidateAuthCache(userId);
-
-  logAdminAction(req.user.userId, req.user.username, 'reset_password', userId, user.username, null);
 
   res.json({ success: true });
 });
 
 router.delete('/users/:id', (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   if (userId === req.user.userId) {
     return res.status(400).json({ error: 'Cannot delete your own account from admin panel' });
@@ -139,18 +149,23 @@ router.delete('/users/:id', (req, res) => {
   const user = get('SELECT id, username FROM users WHERE id = ?', [userId]);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
-  try { purgeUserPrintJobs(userId); }
-  catch (error) { return res.status(error.status || 500).json({ error: error.message }); }
-
-  logAdminAction(req.user.userId, req.user.username, 'delete_user', userId, user.username, null);
-
-  run('DELETE FROM users WHERE id = ?', [userId]);
+  try {
+    purgeUserPrintJobs(userId, () => {
+      logAdminAction(req.user.userId, req.user.username, 'delete_user', userId, user.username, null);
+      run('DELETE FROM users WHERE id = ?', [userId]);
+    });
+  } catch (error) {
+    if (error.status === 409) return res.status(409).json({ error: error.message });
+    console.error('Delete user error:', error);
+    return res.status(500).json({ error: 'Failed to delete account' });
+  }
+  invalidateAuthCache(userId);
   res.json({ success: true });
 });
 
 router.patch('/users/:id/toggle-admin', (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   if (userId === req.user.userId) {
     return res.status(400).json({ error: 'Cannot change your own admin status' });
@@ -179,8 +194,8 @@ router.patch('/users/:id/toggle-admin', (req, res) => {
 // --- Suspension ---
 
 router.patch('/users/:id/suspend', (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   if (userId === req.user.userId) {
     return res.status(400).json({ error: 'Cannot suspend your own account' });
@@ -197,16 +212,18 @@ router.patch('/users/:id/suspend', (req, res) => {
     return res.status(400).json({ error: 'User is already suspended' });
   }
 
-  run('UPDATE users SET suspended = 1 WHERE id = ?', [userId]);
+  transaction(() => {
+    run('UPDATE users SET suspended = 1, session_version = session_version + 1 WHERE id = ?', [userId]);
+    logAdminAction(req.user.userId, req.user.username, 'suspend_user', userId, user.username, null);
+  });
   invalidateAuthCache(userId);
-  logAdminAction(req.user.userId, req.user.username, 'suspend_user', userId, user.username, null);
 
   res.json({ success: true });
 });
 
 router.patch('/users/:id/unsuspend', (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   const user = get('SELECT id, username, suspended FROM users WHERE id = ?', [userId]);
   if (!user) return res.status(404).json({ error: 'User not found' });
@@ -215,9 +232,11 @@ router.patch('/users/:id/unsuspend', (req, res) => {
     return res.status(400).json({ error: 'User is not suspended' });
   }
 
-  run('UPDATE users SET suspended = 0 WHERE id = ?', [userId]);
+  transaction(() => {
+    run('UPDATE users SET suspended = 0, session_version = session_version + 1 WHERE id = ?', [userId]);
+    logAdminAction(req.user.userId, req.user.username, 'unsuspend_user', userId, user.username, null);
+  });
   invalidateAuthCache(userId);
-  logAdminAction(req.user.userId, req.user.username, 'unsuspend_user', userId, user.username, null);
 
   res.json({ success: true });
 });
@@ -225,8 +244,8 @@ router.patch('/users/:id/unsuspend', (req, res) => {
 // --- Force Logout ---
 
 router.patch('/users/:id/force-logout', (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   if (userId === req.user.userId) {
     return res.status(400).json({ error: 'Cannot force-logout yourself' });
@@ -235,9 +254,11 @@ router.patch('/users/:id/force-logout', (req, res) => {
   const user = get('SELECT id, username FROM users WHERE id = ?', [userId]);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
-  run("UPDATE users SET password_changed_at = datetime('now') WHERE id = ?", [userId]);
+  transaction(() => {
+    run("UPDATE users SET password_changed_at = datetime('now'), session_version = session_version + 1 WHERE id = ?", [userId]);
+    logAdminAction(req.user.userId, req.user.username, 'force_logout', userId, user.username, null);
+  });
   invalidateAuthCache(userId);
-  logAdminAction(req.user.userId, req.user.username, 'force_logout', userId, user.username, null);
 
   res.json({ success: true });
 });
@@ -245,8 +266,8 @@ router.patch('/users/:id/force-logout', (req, res) => {
 // --- Unlock Account ---
 
 router.patch('/users/:id/unlock', (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   const user = get('SELECT id, username, locked_until FROM users WHERE id = ?', [userId]);
   if (!user) return res.status(404).json({ error: 'User not found' });
@@ -388,8 +409,8 @@ router.get('/backup', (req, res) => {
 // --- Invite Management ---
 
 router.patch('/users/:id/toggle-invite', (req, res) => {
-  const userId = parseInt(req.params.id, 10);
-  if (isNaN(userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  const userId = requireIntParam(req, res, 'id');
+  if (userId === null) return;
 
   const user = get('SELECT id, username, can_invite FROM users WHERE id = ?', [userId]);
   if (!user) return res.status(404).json({ error: 'User not found' });
@@ -414,8 +435,8 @@ router.get('/invites', (_req, res) => {
 });
 
 router.delete('/invites/:id', (req, res) => {
-  const inviteId = parseInt(req.params.id, 10);
-  if (isNaN(inviteId)) return res.status(400).json({ error: 'Invalid invite ID' });
+  const inviteId = requireIntParam(req, res, 'id');
+  if (inviteId === null) return;
 
   const invite = get(`
     SELECT ic.id, ic.code, u.username as creator_username
@@ -434,10 +455,13 @@ router.delete('/invites/:id', (req, res) => {
 // --- Bulk Operations & Cleanup ---
 
 router.post('/bulk/suspend-all', (req, res) => {
-  const result = run('UPDATE users SET suspended = 1 WHERE is_admin = 0 AND suspended = 0');
+  const count = transaction(() => {
+    const { changes } = run('UPDATE users SET suspended = 1, session_version = session_version + 1 WHERE is_admin = 0 AND suspended = 0');
+    logAdminAction(req.user.userId, req.user.username, 'bulk_suspend', null, null, `${changes} users suspended`);
+    return changes;
+  });
   invalidateAllAuthCache();
-  logAdminAction(req.user.userId, req.user.username, 'bulk_suspend', null, null, `${result.changes} users suspended`);
-  res.json({ success: true, count: result.changes });
+  res.json({ success: true, count });
 });
 
 router.get('/users/export', (req, res) => {
@@ -454,8 +478,13 @@ router.get('/users/export', (req, res) => {
   `);
 
   const header = 'id,username,email,is_admin,suspended,email_verified,created_at,last_login_at,tracked_decks,snapshots';
+  function csvText(value) {
+    if (!value) return '';
+    const text = /^[=+@-]/.test(value.trimStart()) || /^[\t\r\n]/.test(value) ? "'" + value : value;
+    return '"' + text.replaceAll('"', '""') + '"';
+  }
   const rows = users.map(u =>
-    [u.id, `"${u.username}"`, u.email ? `"${u.email}"` : '', u.is_admin, u.suspended, u.email_verified,
+    [u.id, csvText(u.username), csvText(u.email), u.is_admin, u.suspended, u.email_verified,
      u.created_at, u.last_login_at || '', u.tracked_deck_count, u.snapshot_count].join(',')
   );
   const csv = [header, ...rows].join('\n');

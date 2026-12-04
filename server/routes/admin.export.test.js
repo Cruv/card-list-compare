@@ -57,3 +57,10 @@ it.each(['/stats', '/backup'])('%s preserves foreign keys for the next account d
     expect(db.get(`SELECT COUNT(*) AS count FROM ${table}`).count, table).toBe(0);
   }
 });
+
+it('exports quoted spreadsheet text as one literal field', async () => {
+  db.run('UPDATE users SET username = ?, email = ? WHERE id = 1', ['-admin', 'a,"b"@example.test']);
+  const result = await request('/users/export');
+  expect(result.status).toBe(200);
+  expect(result.body.split('\n')[1]).toMatch(/^1,"'-admin","a,""b""@example.test",1,/);
+});

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { all, get } from '../db.js';
+import { requireIntParam } from '../middleware/validate.js';
 import { parse } from '../../src/lib/parser.js';
 import { computeDiff } from '../../src/lib/differ.js';
 
@@ -36,22 +37,14 @@ router.get('/:id', (req, res) => {
   if (!share) return;
 
   const snapshots = all(
-    `SELECT id, nickname, locked, created_at FROM deck_snapshots
+    `SELECT id, nickname, locked, created_at, deck_text FROM deck_snapshots
      WHERE tracked_deck_id = ? ORDER BY created_at DESC, id DESC`,
     [share.tracked_deck_id]
   );
 
-  // Batch-fetch all snapshot texts in one query (avoids N+1)
-  const snapshotIds = snapshots.map(s => s.id);
-  const placeholders = snapshotIds.map(() => '?').join(',');
-  const snapshotTexts = snapshotIds.length > 0
-    ? all(`SELECT id, deck_text FROM deck_snapshots WHERE id IN (${placeholders})`, snapshotIds)
-    : [];
-  const textMap = new Map(snapshotTexts.map(s => [s.id, s.deck_text]));
-
   const snapshotList = snapshots.map(s => {
     let cardCount = 0;
-    const deckText = textMap.get(s.id);
+    const deckText = s.deck_text;
     if (deckText) {
       try {
         const parsed = parse(deckText);
@@ -123,10 +116,8 @@ router.get('/:id/snapshot/:snapshotId', (req, res) => {
   const share = resolveShare(req, res);
   if (!share) return;
 
-  const snapshotId = parseInt(req.params.snapshotId, 10);
-  if (isNaN(snapshotId)) {
-    return res.status(400).json({ error: 'Invalid snapshot ID' });
-  }
+  const snapshotId = requireIntParam(req, res, 'snapshotId');
+  if (snapshotId === null) return;
 
   const snapshot = get(
     'SELECT id, deck_text, nickname, created_at FROM deck_snapshots WHERE id = ? AND tracked_deck_id = ?',

@@ -80,12 +80,18 @@ describe('immutable print image preparation', () => {
       imageUrls: { front: 'chosen-front.png', back: 'chosen-back.png' },
       faces: [{ face: 'front', identifier: selectedId, source: 'scryfall', status: 'ready' }, { face: 'back', identifier: selectedId, source: 'scryfall', status: 'ready' }] };
     const last = { ...mpc, displayName: 'Counterspell', faces: [{ ...mpc.faces[0], identifier: 'keep-counter-front-art' }] };
-    scryfall.downloadCardImagesWithCache.mockResolvedValue({ failures: [], images: [
-      '0001_Card_1_front.png', '0001_Card_2_back.png', '0002_Card_1_front.png', '0002_Card_2_back.png',
-    ].map(filename => ({ filename, buffer: PNG })) });
+    scryfall.downloadCardImagesWithCache.mockImplementationOnce(async (_cards, report) => {
+      report(2, 1, 4);
+      report(4, 2, 4);
+      return { failures: [], images: [
+        '0001_Card_1_front.png', '0001_Card_2_back.png', '0002_Card_1_front.png', '0002_Card_2_back.png',
+      ].map(filename => ({ filename, buffer: PNG })) };
+    });
     const frozen = plan({ version: 2, totalCopies: 4, readyToGenerate: true, resolvedCards: [mpc, selected, last] });
-    const { value, error } = await settle(preparePrintImages(frozen, dir));
+    const progress = [];
+    const { value, error } = await settle(preparePrintImages(frozen, dir, event => progress.push([event.downloaded, event.cached, event.total])));
     expect(error).toBeUndefined();
+    expect(progress).toEqual([[2, 1, 6], [4, 2, 6], [5, 2, 6], [6, 2, 6]]);
     expect(value.map(copy => [copy.id, copy.displayName, copy.front.source])).toEqual([
       ['0001', 'Lightning Bolt', 'saved-mpc'], ['0002', 'Malakir Rebirth', 'scryfall'],
       ['0003', 'Malakir Rebirth', 'scryfall'], ['0004', 'Counterspell', 'saved-mpc'],
@@ -120,6 +126,16 @@ describe('immutable print image preparation', () => {
     expect(readdirSync(join(dir, 'images'))).toHaveLength(1); // identical bytes stored once
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(scryfall.downloadCardImagesWithCache).not.toHaveBeenCalled();
+  });
+  it('stops saved-MPC retries and skips the remaining face when the user cancels', async () => {
+    const controller = new AbortController();
+    fetch.mockImplementation(async () => {
+      controller.abort(new Error('Canceled by owner'));
+      return new Response('busy', { status: 503 });
+    });
+    const { error } = await settle(preparePrintImages(plan(), dir, undefined, controller.signal));
+    expect(error?.message).toBe('Canceled by owner');
+    expect(fetch).toHaveBeenCalledOnce();
   });
   it('pairs canonical front and back art for a legacy pending back-alias request', async () => {
     scryfall.fetchCardImageUrls.mockResolvedValue([{ ...card, displayName: 'Malakir Mire' }]);

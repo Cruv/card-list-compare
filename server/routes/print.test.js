@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, truncateSync, readFileSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, truncateSync, readFileSync, unlinkSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import crypto from 'node:crypto';
@@ -57,6 +57,8 @@ beforeEach(async () => {
     db.run('INSERT INTO tracked_decks (user_id, tracked_owner_id, archidekt_deck_id, deck_name) VALUES (?, ?, ?, ?)', [id, id, id, `Deck ${id}`]);
     db.run("INSERT INTO deck_snapshots (tracked_deck_id, deck_text, created_at) VALUES (?, '1 Lightning Bolt (M10) [146]', '2026-01-01 00:00:00')", [id]);
   }
+  writeFileSync(join(dir, 'front.png'), 'front');
+  writeFileSync(join(dir, 'back.png'), 'back');
   services.preparePrintImages.mockImplementation(async plan => plan.cards.flatMap(card => Array.from({ length: card.quantity }, (_, index) => ({
     id: `${card.displayName}-${index}`, displayName: card.displayName,
     front: { path: join(dir, 'front.png'), sha256: hash('front'), fileName: 'images/front.png', source: 'scryfall' },
@@ -75,7 +77,7 @@ beforeEach(async () => {
       const sheets = Math.ceil(selected.length / 7);
       artifacts.push({ id, kind, path, sha256: hash(bytes), size: bytes.length, pageCount: sheets * (kind === 'dfc' ? 2 : 1), sheetCount: sheets, cardCount: selected.length, slotMap: [] });
     }
-    return { revision: 'immutable-generator-revision', runtimeVersion: 'immutable-runtime-version', recipe, artifacts, slots: [], images: [] };
+    return { revision: 'immutable-generator-revision', runtimeVersion: 'immutable-runtime-version', recipe, artifacts, slots: [], images: renderedImages(cards) };
   });
   const app = express(); app.use(express.json());
   const printRoutes = await import('./print.js');
@@ -804,6 +806,11 @@ describe.each(dahleLayouts)('%s Dahle die-cutter alignment marks', (paperSize, p
   });
 });
 
+function renderedImages(cards) {
+  return cards.map(card => ({ id: card.id, front: { sha256: hash(readFileSync(card.frontPath)) },
+    ...(card.backPath ? { back: { sha256: hash(readFileSync(card.backPath)) } } : {}) }));
+}
+
 async function packetPdfs({ cards, outputDir, batchLabel, sheetPacking }, capacity = 7) {
   mkdirSync(outputDir, { recursive: true });
   const fronts = cards.filter(card => !card.backPath), dfcs = cards.filter(card => card.backPath);
@@ -820,7 +827,7 @@ async function packetPdfs({ cards, outputDir, batchLabel, sheetPacking }, capaci
     };
   });
   const groups = sheetPacking ? [...packets, ...ordinary] : [...ordinary, ...packets];
-  return { revision: 'fixture', runtimeVersion: 'fixture', recipe: { id: 'household-letter-v6' }, slots: [], images: [],
+  return { revision: 'fixture', runtimeVersion: 'fixture', recipe: { id: 'household-letter-v6' }, slots: [], images: renderedImages(cards),
     artifacts: groups.map(group => {
       const bytes = Buffer.from(`%PDF-1.4\n${group.id}\n%%EOF\n`), path = join(outputDir, `${group.id}.pdf`);
       writeFileSync(path, bytes);
@@ -844,6 +851,25 @@ async function readyLegacyPackets(doubleFacedCopies) {
   expect(prepared).toMatchObject({ state: 'queued' });
   return prepared;
 }
+
+describe('original batch artwork verification', () => {
+  it.each([
+    ['Lightning Bolt', 'front'],
+    ['Malakir Rebirth', 'back'],
+  ])('rejects a changed %s face before publishing or queuing the batch', async (name, face) => {
+    db.run('UPDATE deck_snapshots SET deck_text = ? WHERE tracked_deck_id = 1', [`1 ${name}`]);
+    const generate = services.generatePrintPdfs.getMockImplementation();
+    services.generatePrintPdfs.mockImplementationOnce(async input => {
+      writeFileSync(input.cards[0][`${face}Path`], 'different bytes');
+      return generate(input);
+    });
+    const { job } = await create({ queueOnReady: true });
+    await queue.processNextPrintJob();
+    expect(queue.getOwnedPrintJob(1, 1, job.id)).toMatchObject({ state: 'failed', artifacts: [],
+      error: expect.stringContaining(`${name}, ${face}`) });
+    expect(db.all('SELECT * FROM print_queue_notifications')).toEqual([]);
+  });
+});
 
 describe('durable queued batch announcements', () => {
   const notices = () => db.all('SELECT * FROM print_queue_notifications ORDER BY queued_at, id');
@@ -1488,7 +1514,9 @@ describe('standalone print lists', () => {
     const { job } = await create({ queueOnReady: true });
     const worker = queue.processNextPrintJob();
     queue.cancelPrintJob(1, 1, job.id);
+    const signal = services.preparePrintImages.mock.lastCall[3];
     release([]); await worker;
+    expect(signal.aborted).toBe(true);
     expect(queue.getOwnedPrintJob(1, 1, job.id).state).toBe('canceled');
     expect(services.generatePrintPdfs).not.toHaveBeenCalled();
     expect(existsSync(join(dir, 'jobs', job.id))).toBe(false);
@@ -1752,14 +1780,14 @@ describe('station submission, manual refeed, and ambiguity', () => {
   });
   it('binds refeed reports to the exact pending back pass and never reuses a prior batch confirmation', async () => {
     db.run("UPDATE deck_snapshots SET deck_text = '8 Malakir Rebirth // Malakir Mire (ZNR) [111]' WHERE tracked_deck_id = 1");
-    services.generatePrintPdfs.mockImplementationOnce(async ({ outputDir }) => {
+    services.generatePrintPdfs.mockImplementationOnce(async ({ cards, outputDir }) => {
       mkdirSync(outputDir, { recursive: true });
       const artifacts = ['fronts', 'double-faced'].map((id, index) => {
         const bytes = Buffer.from(`%PDF-1.4\nFixture ${id}\n%%EOF\n`), path = join(outputDir, `${id}.pdf`);
         writeFileSync(path, bytes);
         return { id, kind: 'dfc', path, sha256: hash(bytes), size: bytes.length, pageCount: 2, sheetCount: 1, cardCount: index ? 1 : 7, slotMap: [] };
       });
-      return { revision: 'fixture', runtimeVersion: 'fixture', recipe: { id: 'household-letter-v6' }, artifacts, slots: [], images: [] };
+      return { revision: 'fixture', runtimeVersion: 'fixture', recipe: { id: 'household-letter-v6' }, artifacts, slots: [], images: renderedImages(cards) };
     });
     await ready({ queueOnReady: true }); const job = await queue.claimPrintJob();
     const firstFront = { artifactId: 'fronts', phase: 'fronts' }, firstBack = { artifactId: 'fronts', phase: 'backs' };
@@ -1897,6 +1925,7 @@ describe('print storage, deletion, and durable transactions', () => {
   });
   it('blocks account deletion during unresolved submission then purges safe private history', async () => {
     await ready({ queueOnReady: true }); const job = await queue.claimPrintJob();
+    expect(() => queue.purgeUserPrintJobs(1)).toThrow('Reconcile active print');
     await report(job, 'submitting', ordinary());
     expect(() => queue.purgeUserPrintJobs(1)).toThrow('Reconcile active print');
     await report(job, 'reconciled', ordinary({ resolution: 'completed', spoolerId: 'Epson-1', detail: 'Verified completed spooler job' }));
@@ -1904,6 +1933,26 @@ describe('print storage, deletion, and durable transactions', () => {
     expect(db.all('SELECT * FROM print_jobs')).toEqual([]);
     expect(db.all('SELECT * FROM print_job_events')).toEqual([]);
     expect(existsSync(join(dir, 'jobs', job.id))).toBe(false);
+  });
+  it('retries interrupted file cleanup for only the committed account after restart', async () => {
+    const job = await ready();
+    const jobs = join(dir, 'jobs'), held = join(dir, 'unavailable-files');
+    const retained = join(dir, 'manasync-artwork', '1'), other = join(dir, 'manasync-artwork', '2');
+    mkdirSync(retained, { recursive: true }); mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'keep'), 'other owner');
+    renameSync(jobs, held);
+    writeFileSync(jobs, 'temporarily unavailable');
+    queue.purgeUserPrintJobs(1, () => db.run('DELETE FROM users WHERE id = 1'));
+    expect(db.get('SELECT id FROM users WHERE id = 1')).toBeNull();
+    expect(db.get('SELECT * FROM print_file_purges')).toMatchObject({ user_id: 1, job_ids_json: JSON.stringify([job.id]) });
+    unlinkSync(jobs); renameSync(held, jobs);
+    expect(existsSync(join(jobs, job.id))).toBe(true);
+    await db.initDb(); // reload the cleanup record from the committed database file
+    stopQueue = queue.initPrintQueue();
+    expect(db.get('SELECT * FROM print_file_purges')).toBeNull();
+    expect(existsSync(join(jobs, job.id))).toBe(false);
+    expect(existsSync(retained)).toBe(false);
+    expect(readFileSync(join(other, 'keep'), 'utf8')).toBe('other owner');
   });
   it('restores in-memory state if atomic database persistence fails', () => {
     const before = readFileSync(join(dir, 'db.sqlite'));
@@ -1974,6 +2023,7 @@ describe('deferred back-side scheduling', () => {
     const originalNotice = db.all('SELECT * FROM print_queue_notifications');
     await queue.preparePrintBacks(row(job), 'double-faced-002', 1);
     const parked = row(job);
+    expect(() => queue.purgeUserPrintJobs(1)).toThrow('Reconcile active print');
     await queue.preparePrintBacks(row(job), 'double-faced-002', 1);
     expect(row(job)).toEqual(parked); // retry is not a new physical request
     expect(db.all('SELECT * FROM print_queue_notifications')).toEqual(originalNotice);
