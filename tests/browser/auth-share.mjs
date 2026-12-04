@@ -82,7 +82,9 @@ try {
     await page.close();
   }
 
-  for (const flow of ['reopen', 'new comparison', 'late share', 'owner']) {
+  for (const flow of ['reopen', 'dismiss while creating', 'new comparison', 'late share', 'owner']) {
+    if (flow === 'dismiss while creating' && !verify) continue;
+    const holdForFocus = verify && (flow === 'reopen' || flow === 'dismiss while creating');
     const page = await setup();
     const shareStarted = Promise.withResolvers(), shareResponse = Promise.withResolvers();
     const posts = [];
@@ -98,7 +100,7 @@ try {
       const { beforeText, afterText } = route.request().postDataJSON();
       posts.push({ beforeText, afterText, authorization: route.request().headers().authorization });
       shareStarted.resolve();
-      if (flow === 'late share' && afterText === '1 Mountain') await shareResponse.promise;
+      if ((holdForFocus || flow === 'late share') && afterText === '1 Mountain') await shareResponse.promise;
       return route.fulfill({ status: 201, json: { id: afterText === '1 Mountain' ? 'old-fixture' : 'new-fixture' } });
     });
     await page.goto(origin);
@@ -115,8 +117,35 @@ try {
     await page.getByRole('button', { name: 'Create share link' }).click();
     await shareStarted.promise;
     const oldLink = page.locator('a[href="' + origin + '/#share/old-fixture"]');
+    if (holdForFocus) {
+      // Hold the server response past the menu's deferred focus check.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await menu.getAttribute('aria-expanded'), 'true', 'Creating a link should keep Export open');
+      if (flow === 'reopen') {
+        await page.keyboard.press('Enter');
+        assert.equal(posts.length, 1, 'A second activation must reuse the pending request');
+      } else {
+        await after.click();
+      }
+      const received = page.waitForResponse('**/api/share');
+      shareResponse.resolve();
+      await received;
+      if (flow === 'dismiss while creating') {
+        await page.getByText('Share link created. Select the address in Export to copy it.').waitFor();
+        assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+        assert.ok(await after.evaluate(element => element === document.activeElement));
+        await setMenu(true);
+      }
+    }
     if (flow !== 'late share') await oldLink.waitFor();
-    if (flow === 'reopen' || flow === 'owner') {
+    if (verify && flow === 'reopen') {
+      const address = page.getByLabel('Share link', { exact: true });
+      assert.ok(await address.evaluate(element => element === document.activeElement));
+      await page.keyboard.press('Escape');
+      assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+      assert.ok(await menu.evaluate(element => element === document.activeElement));
+    }
+    if (flow === 'reopen' || flow === 'dismiss while creating' || flow === 'owner') {
       await setMenu(false);
       if (flow === 'owner') await signIn(page, 'Account B');
       await setMenu(true);
@@ -137,7 +166,7 @@ try {
     observed[flow] = { oldShown, writes };
     assert.deepEqual(posts[0], { beforeText: '1 Island', afterText: '1 Mountain', authorization: undefined });
     if (verify) {
-      assert.equal(oldShown, flow === 'reopen');
+      assert.equal(oldShown, flow === 'reopen' || flow === 'dismiss while creating');
       if (flow === 'late share') assert.equal(writes, 0);
       if (flow === 'reopen') {
         assert.equal(await page.getByLabel('Share link', { exact: true }).inputValue(), origin + '/#share/old-fixture');

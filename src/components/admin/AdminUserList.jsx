@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import useRemoteRead from '../../hooks/useRemoteRead';
 import { useConfirm } from '../ConfirmModal';
 import { toast } from '../Toast';
 import {
@@ -36,47 +37,28 @@ function formatDate(iso) {
 }
 
 export default function AdminUserList({ currentUserId }) {
-  const [users, setUsers] = useState([]);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [limit] = useState(25);
+  const limit = 25;
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('created_at');
   const [order, setOrder] = useState('desc');
-  const [loading, setLoading] = useState(true);
   const [resetId, setResetId] = useState(null);
   const [resetPw, setResetPw] = useState('');
   const [confirm, ConfirmDialog] = useConfirm();
-  const searchTimerRef = useRef(null);
   const [searchInput, setSearchInput] = useState('');
-  // Timestamp captured when rows load — lock expiry is compared against this
-  // rather than reading the clock during render (which makes render impure).
-  const [loadedAt, setLoadedAt] = useState(() => Date.now());
+  const read = useCallback(signal => getAdminUsers({ search, sort, order, page, limit }, signal), [search, sort, order, page]);
+  const { data, loadedAt, loading, error, refresh } = useRemoteRead(searchInput === search ? read : null, page, setPage, limit);
+  const users = data?.users ?? [];
+  const total = data?.total ?? 0;
 
-  const refresh = useCallback(() => {
-    setLoading(true);
-    getAdminUsers({ search, sort, order, page, limit })
-      .then(d => {
-        setUsers(d.users);
-        setTotal(d.total);
-        setLoadedAt(Date.now());
-      })
-      .catch(() => toast.error('Failed to load users'))
-      .finally(() => setLoading(false));
-  }, [search, sort, order, page, limit]);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
-  // Debounced search
-  function handleSearchChange(value) {
-    setSearchInput(value);
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-    searchTimerRef.current = setTimeout(() => {
-      setSearch(value);
+  useEffect(() => {
+    if (search === searchInput) return;
+    const timer = setTimeout(() => {
+      setSearch(searchInput);
       setPage(1);
     }, 300);
-  }
-
+    return () => clearTimeout(timer);
+  }, [searchInput, search]);
 
   async function handleExportUsers() {
     try {
@@ -225,7 +207,7 @@ export default function AdminUserList({ currentUserId }) {
           placeholder="Search users by name or email…"
           aria-label="Search users"
           value={searchInput}
-          onChange={e => handleSearchChange(e.target.value)}
+          onChange={e => setSearchInput(e.target.value)}
         />
         <select
           className="admin-sort-select"
@@ -249,9 +231,13 @@ export default function AdminUserList({ currentUserId }) {
       </div>
 
       {/* User List */}
-      {loading && users.length === 0 && <p className="admin-empty">Loading...</p>}
+      {loading && <p className="admin-empty">Loading...</p>}
+      {error && <div role="alert">Could not load users. {error}{' '}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={refresh}>Retry</button>
+        {page > 1 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPage(page - 1)}>Previous</button>}
+      </div>}
 
-      {!loading && users.length === 0 && (
+      {data && users.length === 0 && (
         <p className="admin-empty">{search ? 'No users match your search.' : 'No users found.'}</p>
       )}
 

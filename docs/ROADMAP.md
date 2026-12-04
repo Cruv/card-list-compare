@@ -48,13 +48,16 @@ by itself. Drying, lamination and cutting tracking remain excluded.
 ## Duplex calibration sheet
 
 Add a separate **Duplex calibration** download beside the paper proof, starting with
-Dahle A4. Generate two pages for one sheet from the production paper dimensions and
-long-edge mirrored placement. Include asymmetric feed arrows, 50 mm scale bars, and
-matching alignment targets near the center and corners. Use front crosshairs and back
-ladders at 0.25 mm steps to measure shift when backlit. Include a sample Dahle strip
-and R3 trim with straight and rounded bleed checks so the operator can inspect edge
-and corner fill on a centered cut. Print at 100% using the intended stock, tray,
-driver preset and refeed path.
+Dahle A4. Generate both pages in the production portrait orientation for one A4 sheet
+with long-edge mirrored placement. Include asymmetric feed arrows, 50 mm scale bars, and
+matching alignment targets near the center and corners. Use a regular front grid of
+squares and matching back squares with graduated X/Y offsets.
+Label each back square with its signed correction in millimeters. Read the overlapping
+pair through the sheet, then regenerate the test with that correction and verify the
+center square. For larger shifts, recenter the grid and label the total correction.
+Include a sample Dahle strip and R3 trim so the operator can check straight edges and
+rounded corners for complete bleed coverage. Print at 100% using the intended stock,
+tray, driver preset and refeed path.
 
 Treat these as two tests. A consistent shift at multiple targets calls for back
 X/Y correction. A shift that changes across the sheet calls for a separate rotation
@@ -134,7 +137,7 @@ The v2.65.0 source passed 1,479 JavaScript tests, 290 portable companion tests, 
 - Adopt `include=latest` for routine mirroring in the [ManaSync repository](https://github.com/dennysparking/manasync). The checked-out ManaSync client still asks for full history. Its decoder already accepts the compact response.
 - Complete physical Epson and cutter acceptance for the relevant recipes. Generated proof sheets and fake printers verify the software path. [Physical checks](#working-printing-path-and-conditional-physical-checks)
 - A canceled submission with no acknowledged CUPS ID stays reserved if the station cannot recover the exact job from CUPS. Preserve the receipts for manual investigation. [Print recovery](PRINT_WORKFLOW.md)
-- Legacy session invalidation uses second-resolution JWT issue times. A separate hardening change can bind new sessions more precisely to password changes made in the same second.
+- The same-second session invalidation follow-up was addressed in v2.74.1 using an account session revision.
 
 ## Final v2.65.0 audit follow-up
 

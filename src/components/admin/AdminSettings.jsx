@@ -1,15 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import useRemoteRead from '../../hooks/useRemoteRead';
+import AdminReadError from './AdminReadError';
 import { getAdminSettings, updateAdminSetting } from '../../lib/api';
 import { toast } from '../Toast';
 
 export default function AdminSettings() {
-  const [settings, setSettings] = useState(null);
+  const { data, loading, error, refresh } = useRemoteRead(getAdminSettings);
+  if (error) return <AdminReadError label="settings" error={error} retry={refresh} />;
+  if (loading) return <p className="admin-empty">Loading...</p>;
+  return <SettingsForm initialSettings={data.settings} />;
+}
 
-  useEffect(() => {
-    getAdminSettings()
-      .then(d => setSettings(d.settings))
-      .catch(() => toast.error('Failed to load settings'));
-  }, []);
+function SettingsForm({ initialSettings }) {
+  const [settings, setSettings] = useState(initialSettings);
 
   async function handleRegistrationModeChange(value) {
     try {
@@ -46,8 +49,6 @@ export default function AdminSettings() {
       toast.error(err.message);
     }
   }
-
-  if (!settings) return <p className="admin-empty">Loading...</p>;
 
   // Normalize legacy values
   const regMode = settings.registration_enabled === 'true' ? 'open'

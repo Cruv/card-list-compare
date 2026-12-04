@@ -134,6 +134,8 @@ export default function ChangelogOutput({ diffResult, cardMap, onShare, shareOwn
 function ExportMenu({ diffResult, cardMap, beforeText, afterText, noChanges, hasAdditions, onShare, shareOwnerId, commanders }) {
   const shareScope = useMemo(() => ({ beforeText, afterText, shareOwnerId }), [beforeText, afterText, shareOwnerId]);
   const currentScope = useRef(null);
+  const address = useRef(null);
+  const transferFocus = useRef(false);
   const [share, setShare] = useState(null);
   const { expiry = '0', sharing = false, shareUrl = null } = share?.scope === shareScope ? share : {};
 
@@ -143,13 +145,20 @@ function ExportMenu({ diffResult, cardMap, beforeText, afterText, noChanges, has
     return () => { currentScope.current = null; };
   }, [shareScope]);
 
-  async function handleShare() {
+  useLayoutEffect(() => {
+    if (transferFocus.current && document.activeElement === document.body) address.current?.focus();
+    transferFocus.current = false;
+  }, [shareUrl]);
+
+  async function handleShare(event) {
     if (!onShare || sharing) return;
+    const launcher = event.currentTarget;
     const isCurrent = () => currentScope.current === shareScope;
     setShare({ scope: shareScope, expiry, sharing: true });
     try {
       const url = await onShare(comparisonShareExpiry(expiry));
       if (!isCurrent() || !url) return;
+      transferFocus.current = document.activeElement === launcher;
       setShare({ scope: shareScope, expiry, sharing: true, shareUrl: url });
       try {
         await navigator.clipboard.writeText(url);
@@ -200,11 +209,11 @@ function ExportMenu({ diffResult, cardMap, beforeText, afterText, noChanges, has
       </label>
       {shareUrl ? <>
         <label className="comparison-share-expiry">Share link
-          <input readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} />
+          <input ref={address} readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} />
         </label>
         <CopyButton key={shareUrl} getText={() => shareUrl} label="Copy share link" />
         <a href={shareUrl} target="_blank" rel="noreferrer">Open share link</a>
-      </> : <button type="button" onClick={handleShare} disabled={sharing}>{sharing ? 'Creating…' : 'Create share link'}</button>}
+      </> : <button type="button" onClick={handleShare} aria-disabled={sharing}>{sharing ? 'Creating…' : 'Create share link'}</button>}
       {shareOwnerId ? <a href="#settings">Manage my share links</a>
         : <p className="comparison-share-guest">Sign in to manage links you create.</p>}
     </>}
