@@ -163,7 +163,7 @@ function lookupName(name) {
   return normalizedName(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-function matchesIdentifier(card, identifier, requestedName) {
+export function matchesIdentifier(card, identifier, requestedName) {
   if (identifier.set && card.set?.toLowerCase() !== identifier.set.toLowerCase()) return false;
   if (identifier.collector_number && String(card.collector_number).toLowerCase() !== String(identifier.collector_number).toLowerCase()) return false;
   // A mistyped set/collector must not display a different card's art or price.

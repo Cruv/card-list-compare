@@ -147,6 +147,9 @@ logical-card ownership and identifies incoming originals; it does not compare pr
 quantities with inventory or consume copies already allocated to another deck. There is
 no exact-printing ownership selector. A failed connection or unresolved logical card is
 shown as unknown; shopping never treats unknown as zero.
+Tokens with the same name can have different Oracle IDs. CLC checks those variants
+separately. If a name-only inventory record could refer to either variant, its
+ownership stays unknown until the identity is resolved.
 
 Select missing cards for the shopping list and use the Mana Pool review link, or copy the text.
 The link uses Mana Pool's `/add-deck?deck=` UTF-8/base64 prefill. Long lists use the copy/paste

@@ -221,6 +221,42 @@ function csvColumns(line) {
   return { nameIdx, qtyIdx, sectionIdx, setIdx, collectorIdx, foilIdx, width: header.length };
 }
 
+/** Append exact mainboard cards without converting the original CSV to deck-line syntax. */
+export function appendCsvCards(text, cards) {
+  if (!isCSV(text)) return null;
+  const parts = text.split(/(\r?\n)/);
+  const header = parts.findIndex(part => part.trim());
+  const columns = csvColumns(parts[header]);
+  if (columns.nameIdx === -1) return null;
+  const added = [];
+  for (const [field, label] of [['qtyIdx', 'Quantity'], ['setIdx', 'Set Code'], ['collectorIdx', 'Collector Number']]) {
+    if (columns[field] !== -1) continue;
+    columns[field] = columns.width + added.length;
+    added.push(label);
+  }
+  if (added.length) {
+    parts[header] += ',' + added.join(',');
+    // Preserve trailing unlabeled values when adding newly named columns to older exports.
+    for (let i = header + 2; i < parts.length; i += 2) {
+      const fields = [];
+      splitCsvLine(parts[i], fields);
+      if (fields.length <= columns.width) continue;
+      fields.splice(columns.width, 0, ...added.map(() => ''));
+      parts[i] = fields.join(',');
+    }
+  }
+  const separator = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = cards.map(({ name, setCode, collectorNumber, quantity }) => {
+    const fields = Array(columns.width + added.length).fill('');
+    fields[columns.nameIdx] = '"' + name.replaceAll('"', '""') + '"';
+    fields[columns.qtyIdx] = quantity;
+    fields[columns.setIdx] = setCode;
+    fields[columns.collectorIdx] = collectorNumber;
+    return fields.join(',');
+  });
+  return parts.join('') + (text.endsWith('\n') ? '' : separator) + lines.join(separator);
+}
+
 function csvCard(cols, { nameIdx, qtyIdx, sectionIdx, setIdx, collectorIdx, foilIdx }) {
   const name = normalizeName(cols[nameIdx] || '');
   const quantity = qtyIdx !== -1 && cols[qtyIdx]?.trim() ? Number(cols[qtyIdx]) : 1;

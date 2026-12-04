@@ -269,8 +269,8 @@ export const updateComparisonShareExpiry = (id, expiresAt) =>
 export const revokeComparisonShare = id => apiFetch(`/share/${id}`, { method: 'DELETE' });
 
 // Single snapshot (includes deck_text)
-export const getSnapshot = (deckId, snapshotId) =>
-  apiFetch(`/decks/${deckId}/snapshots/${snapshotId}`);
+export const getSnapshot = (deckId, snapshotId, signal) =>
+  apiFetch(`/decks/${deckId}/snapshots/${snapshotId}`, { signal });
 
 // Registration status (public)
 export const getRegistrationStatus = () => apiFetch('/auth/registration-status');

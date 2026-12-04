@@ -35,6 +35,21 @@ function metadata(data, not_found = []) {
 }
 
 describe('Scryfall lookup completeness', () => {
+  it('resolves selected token variants separately and keeps both faces of a double-sided token', async () => {
+    const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const goblin = n => dataCard({ id: id(n), name: 'Goblin', layout: 'token', set: 'tset', collector_number: String(n) });
+    const paired = { id: id(3), name: 'Angel // Demon', set: 'phel', collector_number: '1★', layout: 'double_faced_token',
+      card_faces: ['Angel', 'Demon'].map(name => ({ name, image_uris: { png: `https://images.test/${name}.png` } })) };
+    metadata([goblin(2), paired, goblin(1)]);
+    const requests = [goblin(1), goblin(2), paired].map((item, index) => ({ displayName: item.name, quantity: index + 1,
+      setCode: item.set, collectorNumber: item.collector_number, requestedScryfallId: item.id }));
+    const { value } = await settle(fetchCardImageUrls(requests));
+    expect(value.map(({ scryfallId, quantity, isDFC }) => [scryfallId, quantity, isDFC])).toEqual([
+      [id(1), 1, false], [id(2), 2, false], [id(3), 3, true],
+    ]);
+    expect(value[2]).toMatchObject({ faceNames: ['Angel', 'Demon'],
+      imageUrls: { front: 'https://images.test/Angel.png', back: 'https://images.test/Demon.png' } });
+  });
   it('resolves an explicit selected ID without falling back to the original printing', async () => {
     const requestedScryfallId = 'a1111111-1111-4111-8111-111111111111';
     metadata([dataCard({ id: requestedScryfallId, set: 'lea', collector_number: '161' })]);
