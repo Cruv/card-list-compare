@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## Epson fronts and numbered backs
+
+- v2.75.0 starts at `2daa081`. For newly generated batches containing backed cards, Batches offers one PDF with all fronts and one with matching backs. The numbered fronts sit at the end of the fronts PDF so the Epson prints them first with Reverse Order on. Reload the dried sheets in pickup order beginning with Back 1/N. The Print graphic shows the two passes and the rear-feeder orientation.
+- The files use the finished packet pages, including paired tokens and blank reverse slots on mixed sheets. Only the downloadable pages receive the numbered labels. The Mac continues to use its original packet files, receipts and explicit back-pass confirmations. Saved batches can be regenerated from their frozen artwork to obtain the two downloads.
+- A disposable mixed batch with three numbered sheets and one ordinary sheet was rendered on all five current layouts. The 35 downloaded pages retained their original dimensions, image streams and card positions. Applying Reverse Order reproduced the owner's pickup sequence on every layout.
+
 ## December 4 print and account audit
 
 - v2.74.1 starts at `6bd0d4f`. Token limits count physical cards after pairing. Adding a copy preserves each existing copy's chosen back, including native double-faced artwork. PDF generation verifies every resolved face against its frozen artwork hash.

@@ -147,6 +147,33 @@ fails if required artwork or a face is missing; it never publishes a partial bat
 Errors and previous batches remain visible after reloading. Downloads include the exact
 batch manifest. **Remove PDFs** releases storage while retaining the batch record.
 
+### Print all fronts now and the numbered backs later
+
+New batches with double-sided cards offer two downloads in **Batches** for standard
+US Letter, Crowned A4 portrait and Dahle layouts. Double-sided tokens use the same workflow. Save both files
+if you plan to print the backs after the batch's online retention period.
+
+1. Print the PDF containing **all fronts** as one job. Use **Actual size / 100%**,
+   **2-Sided Printing Off** and **Reverse Order On** in the Epson driver. Leave
+   reverse page order off in the PDF viewer. The sheets that need backs come out
+   first, starting with **Back 1/N**, and dry while the remaining fronts print.
+2. When the fronts are dry, gather only the numbered sheets from that batch.
+   For portrait cards, turn the stack over like a book and reload the rear feeder
+   blank side up, the same short edge first. For standard Letter, use its usual
+   refeed orientation. Place **Back 1/N** where the printer will
+   pick it up first, followed by **Back 2/N**, through **Back N/N**.
+3. Print the PDF containing **matching backs** as one job with the same settings.
+   For three back sheets, the PDF viewer shows 3, 2, 1. The driver reverses that
+   order and prints 1, 2, 3, matching the numbered fronts in the feeder. Single-sided
+   cards that shared a numbered sheet have blank slots on the back.
+
+The printed batch ID and sheet number match the two sides. Letter Dahle uses its
+side margin to keep the labels clear of the cards. Single-sided batches already
+have one fronts download. Earlier saved batches retain their original packet
+downloads. To make numbered downloads from a saved batch, regenerate it using a
+current layout. The Mac station continues to match and confirm each
+physical back pass using its original packet.
+
 On a saved batch, choose **Regenerate with another layout** for a tracked deck or a
 standalone list. The new review uses the original quantities, printings and paired artwork.
 Choose the paper preset and registration marks, where supported, then check the front and

@@ -3,6 +3,7 @@ import { previewPrintPlan, savePrintArtToDeck, createPrintJob, getPrintJobs, get
   getStandalonePrintJobs, getStandalonePrintJob, getStandalonePrintJobActivity, previewStandalonePrintJob, createStandalonePrintJob, queueStandalonePrintJob, cancelStandalonePrintJob, expireStandalonePrintArtifacts } from '../lib/api';
 import DeckInput from './DeckInput';
 import PrintPaperProof from './PrintPaperProof';
+import PrintStackGuide from './PrintStackGuide';
 import PrintArtPicker from './PrintArtPicker';
 import PrintTokenPicker from './PrintTokenPicker';
 import { addPrintTokens, printTokenSourceCards, reviewedTokenSidesMatch } from '../lib/printTokenSelection';
@@ -13,7 +14,7 @@ import PrintRegenerationDialog from './PrintRegenerationDialog';
 import PrintListReview from './PrintListReview';
 import PrintQueue from './PrintQueue';
 import { batchDetailRefresh, loadPrintCreationIntent, loadStandalonePrintDraft, saveStandaloneDraftReplacement, printArtOverridesAfterSave, printCreationRequestKey, printReviewReady, printReviewSummary, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, rejectedPrintCreation, waitingPrintArtifact } from '../lib/printReview';
-import { CROWNED_A4_PORTRAIT_SIX_PRESET, PRINT_PAPER, availablePrintFoilProfiles, availablePrintPaperChoices, foilProfileLabel, isCrownedPrintPreset, isDahlePrintPreset, loadDefaultPrintPaper, newPrintPaperChoice, printMarksLabel, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, selectAvailablePrintPaper, stationPaperChoice } from '../lib/printPaper';
+import { CROWNED_A4_PORTRAIT_SIX_PRESET, PRINT_PAPER, availablePrintFoilProfiles, availablePrintPaperChoices, foilProfileLabel, isCrownedPrintPreset, isDahlePrintPreset, isPortraitPrintPreset, loadDefaultPrintPaper, newPrintPaperChoice, printMarksLabel, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, selectAvailablePrintPaper, stationPaperChoice } from '../lib/printPaper';
 import { useAuth } from '../context/AuthContext';
 import './PrintPanel.css';
 
@@ -761,11 +762,21 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     }}>{label} {id.slice(0, 8)}</a>;
     const tokenBatch = job.mode === 'tokens';
     const canConfirm = job.manifestSha256 && !sourceBatchId && !tokenBatch;
+    const stackFronts = job.stackDownloads?.find(file => file.id === 'stack-fronts' && file.downloadUrl);
+    const stackBacks = job.stackDownloads?.find(file => file.id === 'stack-backs' && file.downloadUrl);
+    const hasStack = stackFronts && stackBacks;
+    const downloadButton = (file, label, className = 'btn btn-secondary btn-sm') => (
+      <button key={file.id} className={className} type="button" title={file.label || undefined} disabled={!!startingDownload} onClick={() => download(file, job)}>
+        {startingDownload === file.downloadUrl ? 'Starting download…' : label}
+      </button>
+    );
+    const packetDownloads = (job.artifacts || []).filter(file => file.downloadUrl).map(file =>
+      downloadButton(file, `Download ${artifactName(file)} PDF${file.kind === 'dfc' ? ' · fronts + backs' : ''}`));
     return <article className="print-panel-card print-batch" key={job.id}>
       <div className="print-panel-heading"><div><h4>{job.deckName || 'Print batch'}</h4><p className="print-panel-meta">{job.totalCopies} {tokenBatch ? 'token copies' : 'cards'} · {printPaperLabel(job)}{foilLabel && ` · ${foilLabel}`}{(punchBatch || job.registrationMarks === false) && ` · ${printMarksLabel(job)}`} · Batch {job.id.slice(0, 8)}</p></div><span className={`print-panel-status print-batch-status print-batch-status--${job.state}`}>{STATES[job.state] || job.state}</span></div>
       {sourceBatchId && <p className="print-panel-meta">Alternate layout of {batchLink(sourceBatchId, 'source batch')}.{!tokenBatch && <> Confirm usable copies on {confirmationBatchId === sourceBatchId ? 'that batch' : batchLink(confirmationBatchId, 'original batch')}.</>}</p>}
       {job.state === 'preparing' && <p>Creating your PDFs{job.progress?.totalSheets ? ` · ${job.progress.completedSheets || 0}/${job.progress.totalSheets} sheets ready` : '…'}</p>}
-      {job.state === 'ready' && (punchBatch
+      {job.state === 'ready' && !hasStack && (punchBatch
         ? <p>Download the PDFs and print at Actual Size (100%). <a href="#guide/dahle-punch">Dahle cutting guide</a></p>
         : <p>Your PDFs are ready. Download them or send this batch to the Mac.</p>)}
       {['queued', 'claimed', 'submitting', 'submitted'].includes(job.state) && <p>{companionWait ? `${companionWait}. Open ` : 'Follow this batch in '}<a href="#print-station">Printer</a>.</p>}
@@ -777,9 +788,19 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       {job.state === 'canceled' && job.frontsCompleted && job.backsCanceled > 0 && <p>The fronts finished, and remaining backs were canceled. This job did not print every planned face.</p>}
       {job.cancelRequested && <p>Cancellation requested. Follow any paper-clearance instructions in <a href="#print-station">Printer</a>.</p>}
       {queueUnavailable && <p className="print-panel-meta">{queueUnavailable} You can download the PDFs.</p>}
+      {hasStack && <section className="print-panel-confirmation" aria-label="Numbered stack PDFs">
+        <strong>Print all fronts now and the numbered backs later</strong>
+        <p>Print all pages at Actual Size (100%) in the viewer’s normal order. In Epson Properties, turn <strong>Reverse Order</strong> on and <strong>2-Sided Printing</strong> off for both PDFs.</p>
+        <div className="print-panel-actions">
+          {downloadButton(stackFronts, `Download fronts PDF (${stackFronts.pageCount} ${stackFronts.pageCount === 1 ? 'page' : 'pages'})`, 'btn btn-primary')}
+          {downloadButton(stackBacks, `Download backs PDF (${stackBacks.pageCount} ${stackBacks.pageCount === 1 ? 'page' : 'pages'})`, 'btn btn-secondary')}
+        </div>
+        <PrintStackGuide backSheets={stackBacks.pageCount} batchId={job.id.slice(0, 8)} portrait={isPortraitPrintPreset(printPaperChoice(job))} />
+        {punchBatch && <p><a href="#guide/dahle-punch">Dahle cutting guide</a></p>}
+      </section>}
       <div className="print-panel-actions">
         {job.state === 'ready' && canQueueBatch && <button className="btn btn-primary" type="button" disabled={busy || !!queueUnavailable} onClick={() => jobAction(standalone ? queueStandalonePrintJob : queuePrintJob, job)}>Send to Mac</button>}
-        {(job.artifacts || []).filter(a => a.downloadUrl).map(artifact => <button className="btn btn-secondary btn-sm" type="button" key={artifact.id} title={artifact.label || undefined} disabled={!!startingDownload} onClick={() => download(artifact, job)}>{startingDownload === artifact.downloadUrl ? 'Starting download…' : `Download ${artifactName(artifact)} PDF${artifact.kind === 'dfc' ? ' · fronts + backs' : ''}`}</button>)}
+        {!hasStack && packetDownloads}
         {job.manifestSha256 && <button className="btn btn-secondary btn-sm" type="button" disabled={busy} aria-haspopup="dialog" onClick={() => setRegeneratingJob(job)}>Regenerate with another layout</button>}
         {canConfirm && <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => recordPrintedProxies(job)}>Confirm usable copies</button>}
       </div>
@@ -792,6 +813,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       <details className="print-batch-details"><summary>Batch details and options</summary>
         <p className="print-panel-meta">{new Date(job.createdAt).toLocaleString()} · {tokenBatch && 'Tokens only · '}{job.mode === 'adhoc' ? job.comparison?.mode === 'changes' ? 'Compared lists · changes' : 'Independent print list' : job.mode === 'changes' ? `Snapshots #${job.source?.id} → #${job.target?.id}` : `Snapshot #${job.target?.id}`} · {job.artSource === 'saved-mpc' ? job.printingOverrideCount ? 'MPC + selected Scryfall art' : 'Saved MPC artwork' : 'Scryfall artwork'}{job.printingOverrideCount ? ` · ${job.printingOverrideCount} art selections` : ''}</p>
         {canConfirm && <ProxyConfirmationStatus items={confirmationItems.filter(item => item.printJobId === job.id)} />}
+        {hasStack && packetDownloads.length > 0 && <div className="print-panel-actions" role="group" aria-label="Individual PDF downloads">{packetDownloads}</div>}
         <div className="print-panel-actions">
           {canCancelReviewedPrintJob(job) && (['preparing', 'ready', 'queued'].includes(job.state) ? <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => jobAction(standalone ? cancelStandalonePrintJob : cancelPrintJob, job)}>Cancel batch</button> : <a className="btn btn-secondary btn-sm" href="#print-station">Manage cancellation in Printer</a>)}
           {job.canCancelBacks && <a className="btn btn-secondary btn-sm" href="#print-station">Manage remaining backs</a>}
@@ -905,10 +927,14 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       {plan.missingArtwork?.length > 0 && <div className="print-panel-error" role="alert">Choose artwork for:{'\n'}{plan.missingArtwork.map(card => `${card.quantity}× ${card.displayName} (${card.face})`).join('\n')}</div>}
       {plan.totalCopies === 0 && <p>{tokensOnly ? 'No tokens remain. Change tokens or restore a removed printing.' : 'No copies remain. Restore removed cards, add extras or change the selection options.'}</p>}
       {summary?.doubleFaced > 0 && (manualPunch
-        ? <p className="print-dfc-note">Print double-faced PDFs with a portrait long-edge flip. Finish both sides before trimming.</p>
+        ? <p className="print-dfc-note">Let the numbered fronts dry, then turn them together along the long edge to print the matching backs. Finish both sides before trimming.</p>
         : doubleFacedFirst
-        ? <p className="print-dfc-note">Sheets with double-sided cards print first. {summary.ordinary > 0 && 'Single-sided cards fill any open slots on those sheets. '}Set sheets marked <strong>REFEED FOR BACK</strong> aside to dry, then choose their matching backs in <a href="#print-station">Printer</a>.</p>
-        : <p className="print-dfc-note">{summary.doubleFaced} double-sided {summary.doubleFaced === 1 ? 'card' : 'cards'} will use {summary.packets} separate labeled {summary.packets === 1 ? 'sheet' : 'sheets'}. With companion 2.55.0 or newer, all fronts print first. Keep those sheets and choose their backs later in Printer. Other front jobs can continue. Older companions keep their original front/back sequence.</p>)}
+        ? <p className="print-dfc-note">Sheets with double-sided cards print first. {summary.ordinary > 0 && 'Single-sided cards fill any open slots on those sheets. '}If you send this batch to the Mac, set sheets marked <strong>REFEED FOR BACK</strong> aside to dry and choose their matching backs in <a href="#print-station">Printer</a>.</p>
+        : <p className="print-dfc-note">{summary.doubleFaced} double-sided {summary.doubleFaced === 1 ? 'card' : 'cards'} will use {summary.packets} labeled {summary.packets === 1 ? 'sheet' : 'sheets'}. If you send this batch to the Mac, companion 2.55.0 or newer prints all fronts first and saves their backs in <a href="#print-station">Printer</a>. Older companions keep their original front/back sequence.</p>)}
+      {summary?.packets > 0 && (selectedPaper === 'letter' || isPortraitPrintPreset(selectedPaper)) && <details className="print-review-edit"><summary>How to print the numbered fronts and backs PDFs</summary>
+        <p>Print each PDF as one single-sided job at Actual Size (100%). Keep normal page order in the viewer and enable Reverse Order in Epson Properties for both jobs.</p>
+        <PrintStackGuide backSheets={summary.packets} portrait={isPortraitPrintPreset(selectedPaper)} />
+      </details>}
       {station?.online && stationPaperChoice(station) === selectedPaper && station.duplexVerified === false && summary?.doubleFaced > 0 && <p className="print-panel-meta">Double-sided alignment for {paperPreset.label} is still unverified. Check <a href="#print-station">Printer</a> before continuing.</p>}
       <div className="print-paper-controls">
         {(availablePaper.length > 1 || showPendingPaper) && <>
@@ -956,7 +982,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     <details className="print-help" aria-label="PDF generator status"><summary>{generator?.available ? 'PDF setup' : generator?.updating ? 'Preparing the PDF generator…' : 'PDF generator unavailable'}</summary>
       <p>{generator?.available ? punchLayout ? `Dahle 550 strip cuts · ${punchLayout.bleedMm} mm output bleed · ${paperPreset.cardsPerSheet} cards per sheet.` : `Silhouette Card Maker ${generator.revision?.slice(0, 8)} · ${paperPreset.template} · 600 PPI · 1 mm crop · ${paperPreset.cardsPerSheet} cards per sheet.` : 'CLC needs a working Silhouette Card Maker installation. Check the server setup or restart to retry the update.'}</p>
       {generator?.fallbackReason && <p>{generator.fallbackReason}</p>}
-      <p>{manualPunch ? 'Open an artwork thumbnail to enlarge it. Use the exported PDF to check the actual printed layout.' : 'Open an artwork thumbnail to enlarge it; the PDF applies the household crop. Double-sided packets are handled in Printer.'}</p>
+      <p>{manualPunch ? 'Open an artwork thumbnail to enlarge it. Use the exported PDF to check the actual printed layout.' : 'Open an artwork thumbnail to enlarge it. The PDF applies the household crop. For batches sent to the Mac, manage their back passes in Printer.'}</p>
 
       {!capabilities.stationConfigured && <p>PDF downloads work without a printer. Configure the Mac companion to enable the household queue.</p>}
       {capabilities.stationConfigured && !capabilities.canQueue && <p>Your administrator can enable household queue access. You can still download PDFs.</p>}
