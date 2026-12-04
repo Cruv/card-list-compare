@@ -69,6 +69,7 @@ try {
     // Selecting a complete printing intentionally replaces it while retaining surrounding text.
     await compareDraft('replace a whole card', counterspell + '\n' + etched, '\n');
     await libraryUndo();
+    await archidektExport();
   }
 } finally {
   await browser.close();
@@ -268,6 +269,41 @@ async function libraryUndo() {
     await dialog.getByRole('button', { name: 'Undo import' }).click();
     assert.equal(await text.inputValue(), foil);
     console.log('Chrome paste: library Undo after rejection');
+  } finally {
+    await page.close();
+  }
+}
+
+async function archidektExport() {
+  const page = await browser.newPage({ serviceWorkers: 'block' });
+  try {
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname.startsWith('/api/')) return route.fulfill({ json: {} });
+      return route.continue();
+    });
+    await page.addInitScript(() => {
+      window.fixtureCopies = [];
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.fixtureCopies.push(text) } });
+    });
+    await page.goto(origin);
+    await page.getByRole('textbox', { name: 'Before deck list' }).fill('1 Island');
+    const after = page.getByRole('textbox', { name: 'After deck list' });
+    for (const setCode of ['', 'C21']) {
+      await after.fill(`Name,Quantity,Set,Collector Number,Finish\nSol Ring,1,${setCode},263,foil`);
+      await page.getByRole('button', { name: 'Compare Lists' }).click();
+      await page.getByRole('button', { name: 'Export', exact: true }).click();
+      await page.getByRole('button', { name: 'Copy for Archidekt' }).click();
+      if (!setCode) {
+        await page.getByText('Add a set code for Sol Ring (#263) before copying for Archidekt.').waitFor();
+        assert.deepEqual(await page.evaluate(() => window.fixtureCopies), []);
+      } else {
+        assert.deepEqual(await page.evaluate(() => window.fixtureCopies), ['1x Sol Ring (C21) 263 *F*']);
+      }
+      await page.keyboard.press('Escape');
+    }
+    console.log('Chrome export: incomplete CSV printing is recoverable');
   } finally {
     await page.close();
   }

@@ -74,6 +74,31 @@ describe('enrichDeckText()', () => {
     expect(result).toBe('3 Nazgul (ltr) [551]');
   });
 
+  it('uses a matching saved printing for a set-only row and preserves the set when all candidates differ', async () => {
+    fetchCardPrintings.mockResolvedValue(new Map([['sol ring', { set: 'ltc', collectorNumber: '284' }]]));
+    const before = '1 Sol Ring (CMM) [396]\n1 Sol Ring (C21) [263]';
+    expect(await enrichDeckText('1 Sol Ring (C21)', before)).toBe('1 Sol Ring (C21) [263]');
+    expect(await enrichDeckText('1 Sol Ring (C21)', null)).toBe('1 Sol Ring (C21)');
+  });
+
+  it('reserves exact copies before enriching other rows and consumes remaining copies across boards', async () => {
+    const before = '1 Island (DMU) [265]\n1 Island (DMU) [266]\n1 Island (DMU) [267]';
+    const next = '1 Island\n1 Island (DMU) [265]\nSideboard\n1 Island';
+    expect(await enrichDeckText(next, before)).toBe('1 Island (DMU) [266]\n1 Island (DMU) [265]\nSideboard\n1 Island (DMU) [267]');
+  });
+
+  it('respects an explicit foil on every copy and preserves ignored rows and their original line endings', async () => {
+    const before = '1 Island (DMU) [265]\n1 Island (DMU) [266]';
+    const next = '2 Island *F*\r\nMaybeboard\r\n1 Island\r\n';
+    expect(await enrichDeckText(next, before)).toBe('1 Island (DMU) [265] *F*\r\n1 Island (DMU) [266] *F*\r\nMaybeboard\r\n1 Island\r\n');
+  });
+
+  it.each([['', '263'], ['C21', 'A/B']])('leaves the original row intact if previous CSV metadata cannot be represented (%s %s)', async (set, collector) => {
+    const previous = `Name,Quantity,Set,Collector Number,Finish\nSol Ring,1,${set},${collector},foil`;
+    expect(await enrichDeckText('1 Sol Ring', previous)).toBe('1 Sol Ring');
+    expect(fetchCardPrintings).not.toHaveBeenCalled();
+  });
+
   // ── Unified card-line pattern (v2.40.2) ─────────────────────
   // enrichDeckText shares CARD_LINE_PATTERN with the client parser.
 

@@ -96,7 +96,7 @@ parser remains the contract for deck import and enrichment.
 | 5 | bare collector number (nested inside the set-code group) |
 | 6 | foil marker |
 
-Consumers that index groups directly (e.g. `enrichDeckText.js`) must use
+Consumers that read printing fields directly from the match must use
 `cn = m[4] || m[5]` and `foil = m[6]`.
 
 ### Why both collector alternatives nest inside the set-code group

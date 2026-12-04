@@ -9,8 +9,14 @@ export default memo(function CopyButton({ getText, label = 'Copy', className = '
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
   async function handleCopy() {
+    let text;
     try {
-      const text = getText();
+      text = getText();
+    } catch (error) {
+      toast.error(error.message || 'Could not prepare the text to copy.');
+      return;
+    }
+    try {
       try {
         await navigator.clipboard.writeText(text);
       } catch {

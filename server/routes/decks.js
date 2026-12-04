@@ -361,8 +361,8 @@ router.get('/:id/prices', async (req, res) => {
   }
 
   const snap = latestSnapshot(deck.id);
-  if (!snap?.deck_text) {
-    return res.json({ snapshotId: snap?.id ?? null, totalPrice: 0, cards: [], previousPrice: deck.last_known_price });
+  if (!snap) {
+    return res.json({ snapshotId: null, totalPrice: 0, budgetPrice: 0, cards: [], previousPrice: deck.last_known_price });
   }
 
   try {
