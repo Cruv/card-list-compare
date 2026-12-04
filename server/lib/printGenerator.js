@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { PrintGeneratorRuntime, runPrintCommand } from './printGeneratorRuntime.js';
 import { createPrintProofs } from './printProof.js';
 import { DOUBLE_FACED_FIRST } from './printWorkflow.js';
-import { PRINT_PRESETS as PAPER_PRESETS, CROWNED_LANDSCAPE_PRESET, CROWNED_PORTRAIT_SIX_PRESET, DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset } from './printPaper.js';
+import { PRINT_PRESETS as PAPER_PRESETS, CROWNED_LANDSCAPE_PRESET, CROWNED_PORTRAIT_SIX_PRESET, DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads } from './printPaper.js';
 import crownedPortraitGeometry from './crownedPortraitGeometry.json' with { type: 'json' };
 import dahleA4PunchGeometry from './dahleA4PunchGeometry.json' with { type: 'json' };
 
@@ -160,6 +160,8 @@ export function createPrintGenerator(options = {}) {
       const color = foilProfileOptions(printPreset, { foilProfile });
       const paper = { paperSize, ...(printPreset ? { printPreset } : {}) };
       const plan = planPrintSheets(cards, recipe, sheetPacking);
+      const packets = plan.filter(group => group.kind === 'dfc');
+      const stackIds = supportsStackDownloads(paperSize, printPreset) && packets.length ? ['stack-fronts', 'stack-backs'] : [];
       const identification = printPageIdentification({ requesterName, batchName });
       if (!path.isAbsolute(outputDir || '')) throw new Error('PDF output directory must be absolute');
       if (typeof batchLabel !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 _-]{0,23}$/.test(batchLabel)) {
@@ -172,7 +174,7 @@ export function createPrintGenerator(options = {}) {
       const captured = runtime.capture();
       generating = true;
       const working = path.join(outputDir, `.preparing-${randomUUID()}`);
-      const artifacts = [], images = [], slots = [];
+      const artifacts = [], images = [], slots = [], stackDownloads = [];
       const published = [];
       try {
         await proofs.waitForPending();
@@ -182,8 +184,8 @@ export function createPrintGenerator(options = {}) {
         const printedIdentification = { ...identification, generatedDate: `${startedAt.getFullYear()}-${month}-${day}` };
         await fs.mkdir(working, { recursive: true });
         // Never replace completed artifacts during an accidental duplicate invocation.
-        for (const group of plan) {
-          try { await fs.access(path.join(outputDir, `${group.id}.pdf`)); }
+        for (const id of [...plan.map(group => group.id), ...stackIds]) {
+          try { await fs.access(path.join(outputDir, `${id}.pdf`)); }
           catch (error) { if (error.code === 'ENOENT') continue; throw error; }
           throw new Error('PDF output already exists; create a new job for a reprint');
         }
@@ -194,6 +196,16 @@ export function createPrintGenerator(options = {}) {
         const execute = args => run(python, [path.join(captured.directory, 'adapter.py'), ...args], {
           signal, timeout: 120_000, env: { MPLCONFIGDIR: path.join(working, 'matplotlib') },
         });
+        async function completedPdf(id) {
+          const filename = path.join(working, `${id}.pdf`);
+          const size = (await fs.stat(filename)).size;
+          if (!size || size > MAX_PDF_BYTES) throw new Error('Generated PDF exceeds the 1 GiB artifact limit');
+          if (completedBytes + size > maxOutputBytes) throw new Error('Generated PDFs exceed the remaining job storage budget');
+          completedBytes += size;
+          const hash = createHash('sha256');
+          for await (const buffer of createReadStream(filename, { signal })) hash.update(buffer);
+          return { id, path: path.join(outputDir, `${id}.pdf`), sha256: hash.digest('hex'), size };
+        }
         for (const group of plan) {
           const label = group.kind === 'dfc'
             ? `${batchLabel} DFC ${group.packetIndex}/${group.packetCount}` : `${batchLabel} fronts`;
@@ -240,30 +252,38 @@ export function createPrintGenerator(options = {}) {
           const pageCount = group.chunks.length * (group.kind === 'dfc' ? 2 : 1);
           await fs.writeFile(mergeInput, JSON.stringify({ inputs: parts, output: stagedOutput, pageCount, ...paper }));
           await execute(['merge', mergeInput]);
-          const size = (await fs.stat(stagedOutput)).size;
-          if (!size || size > MAX_PDF_BYTES) throw new Error('Generated PDF exceeds the 1 GiB artifact limit');
-          if (completedBytes + size > maxOutputBytes) throw new Error('Generated PDFs exceed the remaining job storage budget');
-          completedBytes += size;
+          const file = await completedPdf(group.id);
           // Each final artifact is self-contained after the worker validates its
           // merge; release the compressed sheet copies before the next group.
           for (const filename of parts) await fs.rm(path.dirname(filename), { recursive: true, force: true });
-          const hash = createHash('sha256');
-          for await (const buffer of createReadStream(stagedOutput)) hash.update(buffer);
-          const sha256 = hash.digest('hex');
-          artifacts.push({ id: group.id, kind: group.kind, path: path.join(outputDir, `${group.id}.pdf`),
-            sha256, size, pageCount, cardCount: group.cards.length, sheetCount: group.chunks.length, slotMap: group.slotMap,
+          artifacts.push({ ...file, kind: group.kind, pageCount, cardCount: group.cards.length, sheetCount: group.chunks.length, slotMap: group.slotMap,
             label, printedIdentification, pageLabels,
             ...(group.kind === 'dfc' ? { packetIndex: group.packetIndex, packetCount: group.packetCount } : {}),
             ...(group.doubleFacedCardCount === undefined ? {} : { doubleFacedCardCount: group.doubleFacedCardCount }) });
           slots.push(...group.slotMap.map(slot => ({ ...slot, artifactId: group.id })));
         }
+        for (const id of stackIds) {
+          if (signal?.aborted) throw signal.reason || new Error('PDF generation canceled');
+          const fronts = id === 'stack-fronts';
+          const ordinary = fronts && artifacts.find(artifact => artifact.kind === 'ordinary');
+          const pageCount = packets.length + (ordinary?.pageCount || 0);
+          const request = path.join(working, `${id}.json`);
+          await fs.writeFile(request, JSON.stringify({ ...paper, side: fronts ? 'fronts' : 'backs',
+            inputs: packets.map(packet => path.join(working, `${packet.id}.pdf`)),
+            ...(ordinary ? { ordinary: path.join(working, `${ordinary.id}.pdf`) } : {}),
+            output: path.join(working, `${id}.pdf`), pageCount, byteLimit: Math.min(MAX_PDF_BYTES, maxOutputBytes - completedBytes) }));
+          await execute(['stack', request]);
+          stackDownloads.push({ ...await completedPdf(id), kind: id, pageCount, sheetCount: pageCount });
+        }
         if (signal?.aborted) throw signal.reason || new Error('PDF generation canceled');
-        for (const artifact of artifacts) {
+        for (const artifact of [...artifacts, ...stackDownloads]) {
           // Exclusive hard-link creation is atomic and cannot overwrite an existing artifact.
           await fs.link(path.join(working, `${artifact.id}.pdf`), artifact.path);
           published.push(artifact.path);
+          if (signal?.aborted) throw signal.reason || new Error('PDF generation canceled');
         }
-        return { revision: captured.revision, runtimeVersion: path.basename(captured.directory), recipe, printedIdentification, artifacts, slots, images, ...guides, ...color };
+        return { revision: captured.revision, runtimeVersion: path.basename(captured.directory), recipe, printedIdentification,
+          artifacts, ...(stackDownloads.length ? { stackDownloads } : {}), slots, images, ...guides, ...color };
       } catch (error) {
         // Any published paths belong to this invocation; existing artifacts were checked before generation.
         for (const filename of published) await fs.rm(filename, { force: true });

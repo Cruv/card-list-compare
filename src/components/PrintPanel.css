@@ -98,6 +98,25 @@
 .print-batch-status--failed { color: var(--text-destructive); border-color: var(--border-destructive); }
 .print-batch-details { border-top: 1px solid var(--border-color); padding-top: var(--space-sm); }
 .print-batch-details .print-panel-confirmation { margin: var(--space-sm) 0; }
+.print-stack-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); gap: var(--space-sm); margin: var(--space-md) 0 0; padding: 0; list-style: none; counter-reset: stack-step; }
+.print-stack-steps li { min-width: 0; padding: 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); counter-increment: stack-step; }
+.print-stack-steps li > strong { display: block; font-size: var(--fs-base); color: var(--text-primary); }
+.print-stack-steps li > strong::before { content: counter(stack-step) ". "; color: var(--accent); }
+.print-stack-steps li > p { margin: 3px 0 0; color: var(--text-secondary); font-size: var(--fs-sm); }
+.print-stack-steps svg { display: block; width: 100%; height: 100px; margin-bottom: 8px; }
+.print-stack-steps svg path { stroke-linejoin: round; stroke-linecap: round; }
+.stack-printer { fill: #57616b; stroke: #303a44; stroke-width: 2; }
+.stack-slot { fill: #171e24; }
+.stack-sheet, .stack-sheet-marked { fill: #f7f5ee; stroke: #74808a; stroke-width: 1.5; }
+.stack-sheet-marked, .stack-cards { fill: #ffcb48; stroke: #806327; }
+.stack-cards, .stack-line { stroke-width: 1.5; }
+.stack-line { stroke: #747b7b; }
+.stack-arrow { fill: none; stroke: var(--text-primary); stroke-width: 3; }
+.print-stack-steps li:last-child .stack-arrow { stroke: #26303a; }
+.stack-callout-line { fill: none; stroke: var(--accent); stroke-width: 1.7; }
+.stack-callout-text { fill: var(--text-primary); font: 700 13px/1 system-ui, sans-serif; }
+.stack-edge { fill: none; stroke: #bc6f12; stroke-width: 4; }
+.stack-paper-text { fill: #25303b; font: 700 10px/1 system-ui, sans-serif; text-anchor: middle; }
 .print-swap-copy { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-bottom: var(--space-md); }
 .print-swap-copy p { flex-basis: 100%; margin: 0; }
 .print-swap-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); }

@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 
 from printGeneratorWorker import (CROWNED_LANDSCAPE, DAHLE_A4_PUNCH, DAHLE_LETTER_PUNCH, POINTS_PER_MM,
                                   chunk, compensate_foil, dahle_face, identify_pages, merge, mirror_artwork_edges, proof,
-                                  repair_scan_fringe, validate_pdf)
+                                  repair_scan_fringe, stack, validate_pdf)
 
 
 class DahlePunchTests(unittest.TestCase):
@@ -357,6 +357,55 @@ class DahlePunchTests(unittest.TestCase):
             merge({**request, "pageCount": 2})
         self.assertEqual(output.read_bytes(), original)
         self.assertEqual(list(self.directory.glob(".merge-*")), [])
+
+    def test_reverse_order_stack_prints_numbered_fronts_first_and_matching_backs_in_pickup_order(self):
+        for paper in (self.paper, self.letter_paper):
+            with self.subTest(paper=paper):
+                stem = paper["paperSize"]
+                packets = []
+                for index in range(3):
+                    # The last backed sheet has a single-sided filler beside the DFC.
+                    cards = self.cards[index:index + 1]
+                    if index == 2:
+                        cards = [{"id": "single", "frontPath": self.cards[8]["frontPath"]}, *cards]
+                    packets.append(self.render(f"{stem}-pkt-{index}", cards, paper=paper, double_faced=True,
+                                               mixed=True, cut_guides=True, page_label=f"test DFC {index + 1}/3"))
+                singles = [self.render(f"{stem}-single-{i}", [{"id": str(i), "frontPath": self.cards[i]["frontPath"]}],
+                                       paper=paper, page_label=f"ordinary {i + 1}/2") for i in range(2)]
+                ordinary = self.directory / f"{stem}-ordinary.pdf"
+                merge({**paper, "inputs": singles, "output": ordinary, "pageCount": 2})
+                sources = [*packets, ordinary]
+                before = [hashlib.sha256(filename.read_bytes()).digest() for filename in sources]
+                for side in ("fronts", "backs"):
+                    fronts = side == "fronts"
+                    output = self.directory / f"{stem}-{side}.pdf"
+                    expected = [(packet, 0 if fronts else 1) for packet in packets]
+                    if fronts:
+                        expected.extend((ordinary, i) for i in range(2))
+                    stack({**paper, "inputs": packets, **({"ordinary": ordinary} if fronts else {}),
+                           "output": output, "side": side, "byteLimit": 32 * 1024 * 1024, "pageCount": len(expected)})
+                    with PdfReader(output) as pdf:
+                        self.assertEqual(len(pdf.pages), len(expected))
+                        for i, (page, (filename, idx)) in enumerate(zip(reversed(pdf.pages), expected)):
+                            text = page.extract_text()
+                            with PdfReader(filename) as original:
+                                src = original.pages[idx]
+                                # A stamped page keeps the entire original content stream prefix,
+                                # including each artwork transform, crop, die guide and blank.
+                                operations = src.get_contents().operations
+                                self.assertEqual(page.get_contents().operations[:len(operations)], operations)
+                                images = src["/Resources"]["/XObject"]
+                                actual = page["/Resources"]["/XObject"]
+                                self.assertEqual(images.keys(), actual.keys())
+                                for key, image in images.items():
+                                    self.assertEqual(actual[key]._data, image.get_object()._data)
+                            if i < 3:
+                                self.assertIn(f"{'SAVE FOR BACK' if fronts else 'BACK'} {i + 1}/3", text)
+                                self.assertIn(f"test DFC {i + 1}/3", text)
+                            else:
+                                self.assertIn(f"ordinary {i - 2}/2", text)
+                                self.assertNotIn("SAVE FOR BACK", text)
+                self.assertEqual([hashlib.sha256(filename.read_bytes()).digest() for filename in sources], before)
 
     def test_one_sheet_proof_uses_exact_dahle_grid_ticks_and_metric_scale(self):
         name = "household-dahle-a4-punch-v1"

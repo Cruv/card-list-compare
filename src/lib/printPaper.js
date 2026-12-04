@@ -7,6 +7,8 @@ export const CROWNED_A4_LANDSCAPE_V1_RECIPE = 'household-crowned-a4-landscape-v1
 export const DAHLE_A4_PRESET = 'dahle-a4-punch';
 export const DAHLE_LETTER_PRESET = 'dahle-letter-punch';
 export const isDahlePrintPreset = value => value === DAHLE_A4_PRESET || value === DAHLE_LETTER_PRESET;
+export const isPortraitPrintPreset = value => isDahlePrintPreset(value)
+  || value === CROWNED_A4_PRESET || value === CROWNED_A4_PORTRAIT_SIX_PRESET;
 
 export const PRINT_FOIL_PROFILES = Object.freeze({
   'rainbow-v1': 'Rainbow foil',

@@ -18,6 +18,10 @@ export const PRINT_PRESETS = Object.freeze({
 });
 export const NEW_PRINT_PAPER_SIZES = Object.freeze(['letter']);
 export const NEW_PRINT_PRESETS = Object.freeze([CROWNED_PRESET, CROWNED_PORTRAIT_SIX_PRESET, DAHLE_A4_PRESET, DAHLE_LETTER_PRESET]);
+export function supportsStackDownloads(paperSize, printPreset) {
+  return printPreset == null ? paperSize === 'letter'
+    : NEW_PRINT_PRESETS.includes(printPreset) && PRINT_PRESETS[printPreset].paperSize === paperSize;
+}
 export const LEGACY_STATION_PAPER = Object.freeze({
   loadedPaperSize: 'letter',
   supportedRecipeIds: Object.freeze([PRINT_PAPER_RECIPES.letter]),

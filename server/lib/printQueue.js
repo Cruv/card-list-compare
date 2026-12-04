@@ -11,7 +11,7 @@ import { generatePrintPdfs, getPrintGeneratorStatus, PRINT_RECIPES, prunePrintGe
 import { DEFERRED_BACKS_WORKFLOW, DOUBLE_FACED_FIRST, ACTIVE_PRINT_STATES, PRINT_TERMINAL_STATES, readSteps, readBackRequest, isDeferred, finishedStep, nextPrintStep, settledPrintState, workflowSummary, paperClearanceId, missingCancellationStep } from './printWorkflow.js';
 import { queuedPrintNotificationStatement } from './printQueueNotifications.js';
 import { discordPrintCommandRejection } from './discordPrintCommandAuthorization.js';
-import { FOIL_PROFILES, LEGACY_STATION_PAPER, NEW_PRINT_PAPER_SIZES, NEW_PRINT_PRESETS, PRINT_PAPER_RECIPES, PRINT_PRESETS, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, newPrintPaperSelection, printJobPaper, printPaperSelection, stationCanPrintPaper } from './printPaper.js';
+import { FOIL_PROFILES, LEGACY_STATION_PAPER, NEW_PRINT_PAPER_SIZES, NEW_PRINT_PRESETS, PRINT_PAPER_RECIPES, PRINT_PRESETS, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, newPrintPaperSelection, printJobPaper, printPaperSelection, stationCanPrintPaper } from './printPaper.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = dirname(process.env.DB_PATH || join(here, '..', 'data', 'cardlistcompare.db'));
@@ -105,6 +105,10 @@ function totalStorage(path) {
 export function assertPrintStorageCapacity(additionalBytes = 0) {
   if (totalStorage() + additionalBytes > STORAGE_MAX_BYTES) throw printError('Print storage is full, including retained ManaSync artwork. Free space before retaining more print plans.',507);
 }
+function ownerArtifactUrl(row, id) {
+  const base = row.tracked_deck_id === null ? '/api/print-lists/jobs' : `/api/decks/${row.tracked_deck_id}/print-jobs`;
+  return `${base}/${row.id}/artifacts/${id}`;
+}
 function artifactRecord(row, artifact, station) {
   return {
     id: artifact.id, kind: artifact.kind, sha256: artifact.sha256, size: artifact.size,
@@ -118,8 +122,7 @@ function artifactRecord(row, artifact, station) {
     backPages: artifact.kind === 'dfc' ? Array.from({ length: artifact.sheetCount }, (_, n) => n * 2 + 2) : [],
     downloadUrl: station
       ? `/api/print-station/jobs/${row.id}/artifacts/${artifact.id}`
-      : row.tracked_deck_id === null ? `/api/print-lists/jobs/${row.id}/artifacts/${artifact.id}`
-        : `/api/decks/${row.tracked_deck_id}/print-jobs/${row.id}/artifacts/${artifact.id}`,
+      : ownerArtifactUrl(row, artifact.id),
   };
 }
 function alternateLayoutOf(row, plan) {
@@ -146,6 +149,10 @@ export function formatPrintJob(row, station = false) {
     queueOnReady: !!row.queue_requested, error: row.error, proxyStagingError: row.proxy_staging_error || null, progress: parse(row.progress_json),
     ...printJobPaper(plan, manifest), manifestSha256: row.manifest_sha256,
     artifacts: row.state === 'expired' ? [] : (manifest?.artifacts || []).map(artifact => artifactRecord(row, artifact, station)),
+    ...(!station && row.state !== 'expired' && manifest?.stackDownloads ? {
+      stackDownloads: manifest.stackDownloads.map(({ id, kind, label, pageCount, sheetCount, size, sha256 }) =>
+        ({ id, kind, label, pageCount, sheetCount, size, sha256, downloadUrl: ownerArtifactUrl(row, id) })),
+    } : {}),
     steps: parse(row.steps_json) || [],
     ...workflowSummary(row),
   };
@@ -447,10 +454,21 @@ export async function processNextPrintJob() {
       }
     }
     const artifacts = [], verifiedFiles = [];
-    for (const artifact of generated.artifacts) {
+    const jobRoot = realpathSync(jobDir(row.id));
+    async function verifyGeneratedFile(artifact) {
       const path = realpathSync(artifact.path);
-      const root = realpathSync(jobDir(row.id)) + sep;
-      if (!path.startsWith(root) || !/^(fronts|double-faced(?:-\d{3})?)$/.test(artifact.id)
+      if (!path.startsWith(jobRoot + sep)) throw printError('Generator returned an invalid artifact path', 500);
+      const size = statSync(path).size;
+      outputBytes += size;
+      if (size > MAX_OUTPUT_BYTES || outputBytes > maxOutputBytes) throw printError('Generated PDFs exceed the artifact or job storage limit', 507);
+      const verified = await hashPrintPdf(path, size);
+      assertActive();
+      if (!verified?.isPdf || verified.hash !== artifact.sha256 || !Number.isSafeInteger(artifact.pageCount) || artifact.pageCount < 1) throw printError('Generated PDF verification failed', 500);
+      verifiedFiles.push({ path, fingerprint: verified.fingerprint });
+      return { size, sha256: verified.hash, fileName: relative(jobRoot, path) };
+    }
+    for (const artifact of generated.artifacts) {
+      if (!/^(fronts|double-faced(?:-\d{3})?)$/.test(artifact.id)
         || artifactIds.has(artifact.id) || !['ordinary', 'dfc'].includes(artifact.kind)) throw printError('Generator returned an invalid artifact', 500);
       artifactIds.add(artifact.id);
       if (packets.includes(artifact)) {
@@ -463,17 +481,30 @@ export async function processNextPrintJob() {
           throw printError('Generator returned an invalid double-sided packet', 500);
         }
       } else if (packets.length && artifact.kind === 'dfc') throw printError('Generator mixed packet and legacy double-sided groups', 500);
-      const size = statSync(path).size; outputBytes += size;
-      if (size > MAX_OUTPUT_BYTES || outputBytes > maxOutputBytes) throw printError('Generated PDFs exceed the artifact or job storage limit', 507);
-      const verified = await hashPrintPdf(path, size);
-      assertActive();
-      if (!verified?.isPdf || verified.hash !== artifact.sha256 || !Number.isSafeInteger(artifact.pageCount) || artifact.pageCount < 1) throw printError('Generated PDF verification failed', 500);
       if (artifact.kind === 'dfc' && artifact.pageCount !== artifact.sheetCount * 2) throw printError('Double-faced PDF page pairing is incomplete', 500);
       const { path: _path, ...metadata } = artifact;
-      artifacts.push({ ...metadata, size, sha256: verified.hash, fileName: relative(realpathSync(jobDir(row.id)), path) });
-      verifiedFiles.push({ path, fingerprint: verified.fingerprint });
+      artifacts.push({ ...metadata, ...await verifyGeneratedFile(artifact) });
     }
     if (!artifacts.length || artifacts.reduce((count, artifact) => count + artifact.cardCount, 0) !== plan.totalCopies) throw printError('Generated PDF copy count does not match the plan', 500);
+    const stackDownloads = [];
+    const stacks = generated.stackDownloads ?? [];
+    const needsStack = supportsStackDownloads(plan.paperSize ?? 'letter', plan.printPreset) && copies.some(copy => copy.back);
+    if (!Array.isArray(stacks) || stacks.length !== (needsStack ? 2 : 0)) throw printError('Generator returned incomplete stack downloads', 500);
+    if (needsStack) {
+      // These duplicate views are downloads only. Physical receipts refer to the original packets.
+      const backSheets = Math.ceil(copies.filter(copy => copy.back).length / packetCapacity);
+      const frontSheets = artifacts.reduce((count, artifact) => count + artifact.sheetCount, 0);
+      for (const [index, id] of ['stack-fronts', 'stack-backs'].entries()) {
+        const stack = stacks[index];
+        const count = index === 0 ? frontSheets : backSheets;
+        if (stack?.id !== id || stack.kind !== id || stack.pageCount !== count || stack.sheetCount !== count) {
+          throw printError('Generated stack pages do not match the numbered sheets', 500);
+        }
+        const file = await verifyGeneratedFile(stack);
+        if (file.fileName !== join('output', `${id}.pdf`) || file.size !== stack.size) throw printError('Generator returned an invalid stack PDF', 500);
+        stackDownloads.push({ id, kind: id, label: index === 0 ? 'All fronts' : 'Matching backs', pageCount: count, sheetCount: count, ...file });
+      }
+    }
     const withoutPath = image => { const { path: _path, ...record } = image; return record; };
     const manifest = {
       version: 1, jobId: row.id, requesterId: row.user_id, createdAt: row.created_at, plan,
@@ -481,6 +512,7 @@ export async function processNextPrintJob() {
       ...guides, ...color,
       copies: copies.map(copy => ({ ...copy, front: withoutPath(copy.front), ...(copy.back ? { back: withoutPath(copy.back) } : {}) })),
       generatorRevision: generated.revision, generatorRuntimeVersion: generated.runtimeVersion, recipe: generated.recipe, artifacts, slots: generated.slots,
+      ...(stackDownloads.length ? { stackDownloads } : {}),
       images: generated.images || [], generatedAt: now(),
       ...(generated.printedIdentification ? { printedIdentification: generated.printedIdentification } : {}),
     };
@@ -642,11 +674,12 @@ function assertArtifactAvailable(row) {
   if (!row.manifest_json || row.state === 'expired' || (!NEVER_EXPIRE.includes(row.state) && row.expires_at && row.expires_at <= now())) throw printError('PDF is unavailable or expired', 410);
 }
 
-export async function verifiedPrintArtifact(row, artifactId) {
+export async function verifiedPrintArtifact(row, artifactId, includeStackDownloads = false) {
   assertArtifactAvailable(row);
   const manifest = parse(row.manifest_json);
   if (sha256(row.manifest_json) !== row.manifest_sha256) throw printError('Print manifest checksum mismatch', 409);
-  const artifact = manifest.artifacts.find(item => item.id === artifactId);
+  const artifact = manifest.artifacts.find(item => item.id === artifactId)
+    ?? (includeStackDownloads && manifest.stackDownloads?.find(item => item.id === artifactId));
   if (!artifact) throw printError('PDF artifact not found', 404);
   const path = resolve(jobDir(row.id), artifact.fileName);
   if (!path.startsWith(resolve(jobDir(row.id)) + sep)) throw artifactFailure('PDF artifact is missing', 410);
@@ -678,7 +711,7 @@ function recheckDownload(original, current, file) {
 
 export async function ownedPrintArtifact(userId, deckId, id, artifactId) {
   const row = ownerJob(userId, deckId, id);
-  const file = await verifiedPrintArtifact(row, artifactId);
+  const file = await verifiedPrintArtifact(row, artifactId, true);
   return recheckDownload(row, ownerJob(userId, deckId, id), file);
 }
 

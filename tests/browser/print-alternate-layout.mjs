@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 const { chromium } = await import(process.env.CLC_PLAYWRIGHT_MODULE || 'playwright');
 
 const dist = process.argv[2];
+const attachments = new Map();
 const server = createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url, 'http://localhost').pathname;
+    const artifact = attachments.get(pathname);
+    if (artifact) {
+      response.writeHead(200, { 'Content-Type': 'application/pdf', 'Cache-Control': 'private, no-store',
+        'Content-Disposition': `attachment; filename="${artifact}.pdf"` });
+      response.end(`%PDF-1.4\n% Synthetic ${artifact} download\n%%EOF`);
+      return;
+    }
     const file = pathname === '/' ? '/index.html' : pathname;
     const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)];
     if (type) response.setHeader('Content-Type', type);
@@ -50,16 +59,19 @@ try {
     const source = { id: originalId, state: 'backs_pending', createdAt: '2026-11-17T11:00:00Z', updatedAt: '2026-11-17T12:00:00Z',
       deckName: tracked ? 'Tracked fixture' : 'Standalone fixture', totalCopies: 15, mode: tracked ? 'full' : 'adhoc', target: tracked ? { id: 99 } : null,
       artSource: 'scryfall', paperSize: 'letter', recipeId: 'household-letter-v6', registrationMarks: true, manifestSha256,
-      queueOnReady: true, steps: [], artifacts: [] };
+      queueOnReady: true, steps: [], artifacts: [{ id: 'double-faced-001', kind: 'dfc', packetIndex: 1, packetCount: 2,
+        downloadUrl: `${scope}/${originalId}/artifacts/double-faced-001` }] };
     const previewRequests = [];
     const createRequests = [];
     const queueRequests = [];
+    const downloaded = [];
     let derived;
     let offeredFoilProfiles = capabilities.foilProfiles;
     let blockArt = !tracked;
     let loseFirstResponse = !tracked;
     const markedPreview = Promise.withResolvers();
-    const page = await browser.newPage({ serviceWorkers: 'block', viewport: tracked ? { width: 1280, height: 900 } : { width: 390, height: 844 } });
+    const page = await browser.newPage({ serviceWorkers: 'block', isMobile: !tracked, hasTouch: !tracked,
+      viewport: tracked ? { width: 1280, height: 900 } : { width: 390, height: 844 } });
     await page.addInitScript(() => localStorage.setItem('clc-auth-token', 'print-layout-fixture'));
     try {
       await page.route('**/*', async route => {
@@ -68,6 +80,20 @@ try {
         if (url.origin !== origin) return route.abort();
         if (!url.pathname.startsWith('/api/')) return route.continue();
         const send = (json, status = 200) => route.fulfill({ status, json });
+        if (url.pathname.startsWith(`${scope}/${newId}/artifacts/`) && url.pathname.endsWith('/download')) {
+          const artifact = url.pathname.split('/').at(-2);
+          assert.ok(['stack-fronts', 'stack-backs'].includes(artifact));
+          assert.equal(request.method(), 'POST');
+          assert.equal(request.headers().authorization, 'Bearer print-layout-fixture');
+          const ticketUrl = `/api/print-downloads/${randomUUID()}`;
+          attachments.set(ticketUrl, artifact);
+          downloaded.push(artifact);
+          return send({ url: ticketUrl, reportStatus: true });
+        }
+        if (attachments.has(url.pathname)) return route.continue();
+        if (url.pathname.endsWith('/status') && attachments.has(url.pathname.slice(0, -7))) {
+          return send({ state: 'started' });
+        }
         const jobs = derived ? [derived, source] : [source];
         if (url.pathname === '/api/auth/me') return send({ user: { id: 41, username: 'Layout Fixture' } });
         if (url.pathname === '/api/decks/12') return send({ deck: { id: 12, deck_name: source.deckName, source_type: 'manual', commanders: '[]', tags: [] } });
@@ -104,6 +130,10 @@ try {
           if (derived) return send({ job: derived, isExisting: true });
           derived = { ...source, ...body, id: newId, deckName: 'Alternate-layout fixture', state: 'ready', queueOnReady: false,
             createdAt: '2026-11-17T13:00:00Z', updatedAt: '2026-11-17T13:00:00Z', alternateLayoutOf: { id: originalId, manifestSha256 },
+            stackDownloads: [
+              { id: 'stack-fronts', pageCount: tracked ? 3 : 2, downloadUrl: `${scope}/${newId}/artifacts/stack-fronts` },
+              { id: 'stack-backs', pageCount: tracked ? 2 : 1, downloadUrl: `${scope}/${newId}/artifacts/stack-backs` },
+            ],
             artifacts: [{ id: 'ordinary', kind: 'ordinary', downloadUrl: `${scope}/${newId}/artifacts/ordinary` }] };
           if (loseFirstResponse) {
             loseFirstResponse = false;
@@ -132,6 +162,8 @@ try {
       const counts = dialog.locator('.print-regeneration-counts dd');
       const generate = dialog.getByRole('button', { name: 'Generate PDFs', exact: true });
       await current.getByText('Fronts are printed. Backs are saved for later.', { exact: true }).waitFor();
+      await current.getByRole('button', { name: /Download double-faced packet 1 of 2/ }).waitFor();
+      assert.equal(await current.getByRole('region', { name: 'Numbered stack PDFs' }).count(), 0);
       if (!tracked) {
         const pendingKey = `clc-print-layout-request:41:adhoc:${originalId}`;
         await page.evaluate(({ key, planHash }) => localStorage.setItem(key, JSON.stringify({ paperSize: 'letter',
@@ -228,7 +260,34 @@ try {
       }
       await current.getByRole('heading', { name: 'Alternate-layout fixture' }).waitFor();
       assert.ok(previewRequests.length > 0);
-      await current.getByRole('button', { name: 'Download ordinary fronts PDF' }).waitFor();
+      const stack = current.getByRole('region', { name: 'Numbered stack PDFs' });
+      await stack.getByText('Reverse Order', { exact: true }).waitFor();
+      await stack.getByText('2-Sided Printing', { exact: true }).waitFor();
+      const steps = stack.getByRole('list', { name: 'How to reload numbered sheets' });
+      assert.equal(await steps.getByRole('listitem').count(), 3);
+      assert.equal(await steps.locator('svg').count(), 3);
+      await steps.locator('p').getByText(tracked ? 'Back 2/2' : 'Back 1/1', { exact: true }).waitFor();
+      await steps.getByText(newId.slice(0, 8), { exact: true }).waitFor();
+      assert.ok(await steps.evaluate(node => node.scrollWidth <= node.clientWidth));
+      const packet = current.getByRole('button', { name: 'Download ordinary fronts PDF' });
+      assert.equal(await packet.isVisible(), false);
+      await current.getByText('Batch details and options', { exact: true }).click();
+      await packet.waitFor();
+      await current.getByText('Batch details and options', { exact: true }).click();
+      for (const [artifact, name] of [
+        ['stack-fronts', `Download fronts PDF (${tracked ? '3 pages' : '2 pages'})`],
+        ['stack-backs', `Download backs PDF (${tracked ? '2 pages' : '1 page'})`],
+      ]) {
+        const transfer = page.waitForEvent('download');
+        const button = stack.getByRole('button', { name, exact: true });
+        if (tracked) await button.click();
+        else await button.tap();
+        const file = await transfer;
+        assert.equal(await file.failure(), null);
+        assert.equal(file.suggestedFilename(), `${artifact}.pdf`);
+      }
+      assert.deepEqual(downloaded, ['stack-fronts', 'stack-backs']);
+      console.log(`${tracked ? 'Tracked desktop' : 'Standalone mobile'} Chrome downloaded both numbered PDFs and kept the packet downloads under batch details.`);
       assert.equal(await current.getByRole('button', { name: 'Confirm usable copies' }).count(), 0);
       assert.deepEqual(queueRequests, []);
       if (tracked) {

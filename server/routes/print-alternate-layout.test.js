@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { supportsStackDownloads } from '../lib/printPaper.js';
+import { fixtureStackDownloads } from '../../tests/fixtures/printStackDownloads.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -75,7 +77,10 @@ beforeEach(async () => {
     const groups = generator.planPrintSheets(input.cards, recipe, input.sheetPacking);
     mkdirSync(input.outputDir, { recursive: true });
     const image = file => ({ sha256: digest(readFileSync(file)) });
+    const backSheets = groups.filter(group => group.kind === 'dfc').length;
     return { revision: 'fixture', recipe, slots: groups.flatMap(group => group.slotMap),
+      ...(supportsStackDownloads(input.paperSize, input.printPreset) && backSheets > 0 ? { stackDownloads: fixtureStackDownloads(input.outputDir,
+        groups.reduce((total, group) => total + group.chunks.length, 0), backSheets) } : {}),
       ...(input.dahleAlignmentMarks ? { dahleAlignmentMarks: true } : {}),
       ...(input.dahleCutGuides ? { dahleCutGuides: true } : {}),
       ...(input.foilProfile ? { foilProfile: input.foilProfile } : {}),
@@ -187,7 +192,9 @@ describe('alternate layout from immutable print receipts', () => {
     expect(await queue.claimPrintJob()).toBeNull();
     await queue.processNextPrintJob();
     const prepared = queue.getOwnedPrintJob(1, 1, job.id);
-    expect(prepared).toMatchObject({ state: 'ready', queueOnReady: false });
+    expect(prepared).toMatchObject({ state: 'ready', queueOnReady: false,
+      stackDownloads: [{ id: 'stack-fronts', sheetCount: 2 }, { id: 'stack-backs', sheetCount: 1 }] });
+    expect(queue.getOwnedPrintJob(1, 1, original.id)).not.toHaveProperty('stackDownloads');
     const newManifest = queue.ownedPrintManifest(1, 1, job.id);
     expect(newManifest.copies).toEqual(original.manifest.copies);
     expect(newManifest.alternateLayoutOf).toEqual(job.alternateLayoutOf);

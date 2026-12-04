@@ -6,6 +6,8 @@ import crypto from 'node:crypto';
 import { once } from 'node:events';
 import express from 'express';
 import { printCardKey } from '../../src/lib/printSelection.js';
+import { fixtureStackDownloads } from '../../tests/fixtures/printStackDownloads.js';
+import { supportsStackDownloads } from '../lib/printPaper.js';
 
 const services = vi.hoisted(() => ({ fetchCardImageUrls: vi.fn(), preparePrintImages: vi.fn(), generatePrintPdfs: vi.fn(), getPrintGeneratorStatus: vi.fn(() => ({ available: true, revision: 'fixture' })), prunePrintGenerator: vi.fn(async () => {}) }));
 vi.mock('node:fs', async importOriginal => {
@@ -81,7 +83,10 @@ beforeEach(async () => {
       const sheets = Math.ceil(selected.length / 7);
       artifacts.push({ id, kind, path, sha256: hash(bytes), size: bytes.length, pageCount: sheets * (kind === 'dfc' ? 2 : 1), sheetCount: sheets, cardCount: selected.length, slotMap: [] });
     }
-    return { revision: 'immutable-generator-revision', runtimeVersion: 'immutable-runtime-version', recipe, artifacts, slots: [], images: renderedImages(cards) };
+    const backSheets = artifacts.find(artifact => artifact.kind === 'dfc')?.sheetCount ?? 0;
+    return { revision: 'immutable-generator-revision', runtimeVersion: 'immutable-runtime-version', recipe, artifacts, slots: [], images: renderedImages(cards),
+      ...(supportsStackDownloads(paperSize, input.printPreset) && backSheets ? { stackDownloads: fixtureStackDownloads(outputDir,
+        artifacts.reduce((total, artifact) => total + artifact.sheetCount, 0), backSheets) } : {}) };
   });
   const app = express(); app.use(express.json());
   const printRoutes = await import('./print.js');
@@ -129,6 +134,46 @@ describe('private browser PDF downloads', () => {
     return request(`${artifactUrl}/download`, { method: 'POST', token, body: { filename } });
   }
 
+  it.each(['deck', 'standalone'])('downloads the complete stack only for its owner and leaves physical steps untouched (%s)', async scope => {
+    const cardText = '12 Malakir Rebirth\n10 Lightning Bolt';
+    const deckId = scope === 'deck' ? 1 : null;
+    db.run('UPDATE deck_snapshots SET deck_text = ? WHERE id = 1', [cardText]);
+    const source = scope === 'deck' ? { mode: 'full' } : { mode: 'adhoc', cardText };
+    const { job } = await create(source, 1, deckId);
+    await queue.processNextPrintJob();
+    const ready = queue.getOwnedPrintJob(1, deckId, job.id);
+    expect(ready.state).toBe('ready');
+    expect(ready.stackDownloads).toMatchObject([
+      { id: 'stack-fronts', pageCount: 4, sheetCount: 4 },
+      { id: 'stack-backs', pageCount: 2, sheetCount: 2 },
+    ]);
+    expect(ready.artifacts.map(file => file.id)).toEqual(['double-faced-001', 'double-faced-002', 'fronts']);
+    const receipt = () => db.get('SELECT state, steps_json, manifest_sha256, back_request_json FROM print_jobs WHERE id=?', [job.id]);
+    const before = receipt();
+    for (const file of ready.stackDownloads) {
+      expect(file).not.toHaveProperty('fileName');
+      expect((await issue(file.downloadUrl, 'user-2')).status).toBe(404);
+      expect((await request(file.downloadUrl, { token: '' })).status).toBe(401);
+      const grant = await issue(file.downloadUrl, 'user-1');
+      const { url } = await grant.json();
+      const attachment = await request(url, { token: '', headers: { cookie: grant.headers.get('set-cookie').split(';')[0] } });
+      expect(attachment.status).toBe(200);
+      expect(attachment.headers.get('cache-control')).toBe('private, no-store, no-transform');
+      expect(hash(Buffer.from(await attachment.arrayBuffer()))).toBe(file.sha256);
+    }
+    expect(receipt()).toEqual(before);
+    const back = ready.stackDownloads[1], saved = await queue.ownedPrintArtifact(1, deckId, job.id, back.id);
+    const grant = await issue(back.downloadUrl, 'user-1');
+    const { url } = await grant.json();
+    const altered = readFileSync(saved.path);
+    altered[10] ^= 1;
+    writeFileSync(saved.path, altered);
+    expect((await request(url, { token: '', headers: { cookie: grant.headers.get('set-cookie').split(';')[0] } })).status).toBe(409);
+    expect(queue.expireOwnedPrintArtifacts(1, deckId, job.id)).not.toHaveProperty('stackDownloads');
+    expect(existsSync(saved.path)).toBe(false);
+    expect((await request(back.downloadUrl)).status).toBe(410);
+  });
+
   it.each(['deck', 'standalone'])('streams exact bytes once to the owner with a scoped cookie (%s)', async scope => {
     let job;
     if (scope === 'deck') job = await ready();
@@ -138,6 +183,7 @@ describe('private browser PDF downloads', () => {
       job = queue.getOwnedPrintJob(1, null, result.job.id);
     }
     const [{ downloadUrl, size, sha256 }] = job.artifacts;
+    expect(job).not.toHaveProperty('stackDownloads');
     expect((await issue(downloadUrl, 'user-2')).status).toBe(404);
     expect((await issue(downloadUrl, '')).status).toBe(401);
     const ticket = await issue(downloadUrl, 'user-1');
@@ -537,8 +583,12 @@ describe('batch paper size', () => {
     await station('/heartbeat', 'POST', { ...heartbeat, ...loaded });
     expect((await send()).status).toBe(200);
     expect(await (await station('/claim', 'POST', { ...supported, deferredBacks: true })).json()).toEqual({ job: null });
-    expect((await (await station('/claim', 'POST', { ...loaded, deferredBacks: true, maxArtifacts: capacity === 6 ? 43 : 37 })).json()).job)
-      .toMatchObject({ id: job.id, recipeId: recipe.id, printPreset });
+    const claim = await station('/claim', 'POST', { ...loaded, deferredBacks: true, maxArtifacts: capacity === 6 ? 43 : 37 });
+    const { job: stationJob } = await claim.json();
+    expect(stationJob).toMatchObject({ id: job.id, recipeId: recipe.id, printPreset });
+    expect(stationJob).not.toHaveProperty('stackDownloads');
+    expect(stationJob.steps.every(step => step.artifactId === 'double-faced-001')).toBe(true);
+    expect((await station(`/jobs/${job.id}/artifacts/stack-backs`)).status).toBe(404);
   });
 
   it.each(['v1', 'v2'])('preserves saved Crowned Landscape %s for mixed packets and both physical passes', async variant => {
@@ -815,7 +865,7 @@ function renderedImages(cards) {
     ...(card.backPath ? { back: { sha256: hash(readFileSync(card.backPath)) } } : {}) }));
 }
 
-async function packetPdfs({ cards, outputDir, batchLabel, sheetPacking }, capacity = 7) {
+async function packetPdfs({ cards, outputDir, batchLabel, sheetPacking, printPreset, paperSize }, capacity = 7) {
   mkdirSync(outputDir, { recursive: true });
   const fronts = cards.filter(card => !card.backPath), dfcs = cards.filter(card => card.backPath);
   const packetCount = Math.ceil(dfcs.length / capacity);
@@ -832,6 +882,7 @@ async function packetPdfs({ cards, outputDir, batchLabel, sheetPacking }, capaci
   });
   const groups = sheetPacking ? [...packets, ...ordinary] : [...ordinary, ...packets];
   return { revision: 'fixture', runtimeVersion: 'fixture', recipe: { id: 'household-letter-v6' }, slots: [], images: renderedImages(cards),
+    ...(supportsStackDownloads(paperSize, printPreset) && packetCount > 0 ? { stackDownloads: fixtureStackDownloads(outputDir, packetCount + sheets, packetCount) } : {}),
     artifacts: groups.map(group => {
       const bytes = Buffer.from(`%PDF-1.4\n${group.id}\n%%EOF\n`), path = join(outputDir, `${group.id}.pdf`);
       writeFileSync(path, bytes);
@@ -857,6 +908,28 @@ async function readyLegacyPackets(doubleFacedCopies) {
 }
 
 describe('original batch artwork verification', () => {
+  it.each([
+    ['omitted', result => { delete result.stackDownloads; }, /incomplete stack/],
+    ['same ID twice', result => { result.stackDownloads[1] = result.stackDownloads[0]; }, /numbered sheets/],
+    ['wrong page count', result => { result.stackDownloads[0].pageCount++; }, /numbered sheets/],
+    ['altered bytes', result => { result.stackDownloads[1].sha256 = 'f'.repeat(64); }, /PDF verification failed/],
+    ['another artifact', result => { Object.assign(result.stackDownloads[0], {
+      path: result.artifacts[0].path, sha256: result.artifacts[0].sha256, size: result.artifacts[0].size,
+    }); }, /invalid stack PDF/],
+  ])('fails the entire generation for %s stack output', async (_case, breakOutput, expectedError) => {
+    db.run("UPDATE deck_snapshots SET deck_text = '1 Malakir Rebirth' WHERE id = 1");
+    services.generatePrintPdfs.mockImplementationOnce(async input => {
+      const result = await packetPdfs(input);
+      breakOutput(result);
+      return result;
+    });
+    const { job } = await create({ queueOnReady: true });
+    await queue.processNextPrintJob();
+    expect(queue.getOwnedPrintJob(1, 1, job.id)).toMatchObject({ state: 'failed', artifacts: [], manifestSha256: null,
+      error: expect.stringMatching(expectedError) });
+    expect(existsSync(join(dir, 'jobs', job.id))).toBe(false);
+    expect(db.all('SELECT * FROM print_queue_notifications')).toEqual([]);
+  });
   it.each([
     ['Lightning Bolt', 'front'],
     ['Malakir Rebirth', 'back'],
@@ -1791,7 +1864,8 @@ describe('station submission, manual refeed, and ambiguity', () => {
         writeFileSync(path, bytes);
         return { id, kind: 'dfc', path, sha256: hash(bytes), size: bytes.length, pageCount: 2, sheetCount: 1, cardCount: index ? 1 : 7, slotMap: [] };
       });
-      return { revision: 'fixture', runtimeVersion: 'fixture', recipe: { id: 'household-letter-v6' }, artifacts, slots: [], images: renderedImages(cards) };
+      return { revision: 'fixture', runtimeVersion: 'fixture', recipe: { id: 'household-letter-v6' }, artifacts, slots: [],
+        images: renderedImages(cards), stackDownloads: fixtureStackDownloads(outputDir, 2, 2) };
     });
     await ready({ queueOnReady: true }); const job = await queue.claimPrintJob();
     const firstFront = { artifactId: 'fronts', phase: 'fronts' }, firstBack = { artifactId: 'fronts', phase: 'backs' };

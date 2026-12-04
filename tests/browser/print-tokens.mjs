@@ -162,6 +162,12 @@ try {
         await vampireCopies.fill('1');
         await dialog.getByRole('button', { name: 'Review 1 token', exact: true }).click();
         await review.getByRole('heading', { name: 'Review your tokens' }).waitFor();
+        const guideToggle = review.getByText('How to print the numbered fronts and backs PDFs', { exact: true });
+        await guideToggle.click();
+        const guide = review.getByRole('list', { name: 'How to reload numbered sheets' });
+        await guide.getByText(/using the refeed orientation for this layout/).waitFor();
+        assert.equal(await guide.getByRole('listitem').count(), 3);
+        await guideToggle.click();
         assert.equal(await review.getByText(creatorName, { exact: true }).count(), 0);
         const automatic = planRequests.at(-1);
         assert.equal(automatic.mode, 'tokens');
