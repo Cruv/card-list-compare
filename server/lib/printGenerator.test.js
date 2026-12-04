@@ -250,13 +250,16 @@ describe('PDF adapter publication', () => {
     const directory = await temp();
     const release = vi.fn();
     const runtime = { capture: () => ({ directory: '/runtime/immutable', revision: 'fixed', release }) };
-    const requests = [], merges = [];
+    const requests = [], merges = [], stacks = [];
     const run = async (_command, args) => {
       const request = JSON.parse(await fs.readFile(args[2], 'utf8'));
       if (args[1] === 'chunk') {
         requests.push(request);
         await fs.writeFile(path.join(request.directory, 'sheet.pdf'), request.label);
         await fs.writeFile(path.join(request.directory, 'result.json'), JSON.stringify({ images: request.cards.map(({ id }) => ({ id })) }));
+      } else if (args[1] === 'stack') {
+        stacks.push(request);
+        await fs.writeFile(request.output, request.side);
       } else {
         merges.push(request);
         expect(request.inputs).toHaveLength(1);
@@ -299,7 +302,23 @@ describe('PDF adapter publication', () => {
       expect(artifact.slotMap.every(slot => slot.frontPage === 1 && slot.backPage === 2)).toBe(true);
       expect(result.slots.filter(slot => slot.artifactId === artifact.id)).toEqual(artifact.slotMap.map(slot => ({ ...slot, artifactId: artifact.id })));
     }
-    for (const artifact of result.artifacts) {
+    const available = recipe === PRINT_RECIPE || recipe.orientation === 'portrait';
+    if (available) {
+      expect(stacks.map(stack => stack.side)).toEqual(['fronts', 'backs']);
+      expect(stacks[0].ordinary).toMatch(/fronts\.pdf$/);
+      expect(stacks[1].ordinary).toBeUndefined();
+      const inputs = result.artifacts.slice(1).map(artifact => path.basename(artifact.path));
+      for (const stack of stacks) expect(stack.inputs.map(input => path.basename(input))).toEqual(inputs);
+      expect(result.stackDownloads).toMatchObject([
+        { id: 'stack-fronts', kind: 'stack-fronts', pageCount: packetCount + 1, sheetCount: packetCount + 1 },
+        { id: 'stack-backs', kind: 'stack-backs', pageCount: packetCount, sheetCount: packetCount },
+      ]);
+    } else {
+      expect(stacks).toEqual([]);
+      expect(result.stackDownloads).toBeUndefined();
+    }
+    const files = [...result.artifacts, ...(result.stackDownloads || [])];
+    for (const artifact of files) {
       const bytes = await fs.readFile(artifact.path);
       expect(artifact.size).toBe(bytes.length);
       expect(artifact.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
@@ -311,7 +330,7 @@ describe('PDF adapter publication', () => {
     expect(onProgress.mock.calls.map(([progress]) => progress)).toEqual(Array.from({ length: packetCount + 1 }, (_, i) => ({
       phase: 'generating', completedSheets: i + 1, totalSheets: packetCount + 1,
     })));
-    expect((await fs.readdir(directory)).sort()).toEqual(result.artifacts.map(artifact => path.basename(artifact.path)).sort());
+    expect((await fs.readdir(directory)).sort()).toEqual(files.map(artifact => path.basename(artifact.path)).sort());
     expect(release).toHaveBeenCalledOnce();
   });
 
@@ -332,7 +351,7 @@ describe('PDF adapter publication', () => {
         await fs.writeFile(path.join(request.directory, 'sheet.pdf'), request.label);
         await fs.writeFile(path.join(request.directory, 'result.json'), '{"images":[]}');
       } else {
-        expect(request).toMatchObject({ pageCount: 2 });
+        expect(request.pageCount).toBe(args[1] === 'stack' ? 1 : 2);
         await fs.copyFile(request.inputs[0], request.output);
       }
     };
@@ -493,7 +512,7 @@ describe('PDF adapter publication', () => {
       expect(request.pageLabels.map(({ phase }) => phase)).toEqual(['fronts', 'backs']);
     }
     expect(result.artifacts[0]).toMatchObject({ pageCount: 2, kind: 'dfc' });
-    expect(await fs.readdir(directory)).toEqual(['double-faced-001.pdf']);
+    expect((await fs.readdir(directory)).sort()).toEqual(['double-faced-001.pdf', 'stack-backs.pdf', 'stack-fronts.pdf']);
   });
 
   it.each(['', 'CLC\nnext', 'CLC/'.repeat(7), 'x'.repeat(25), null])('rejects invalid batch label %s before capturing a runtime', async batchLabel => {
@@ -565,12 +584,62 @@ describe('PDF adapter publication', () => {
       }
     };
     const generator = createPrintGenerator({ runtime, run });
-    const result = await generator.generate({ outputDir: directory, maxOutputBytes: 120, cards: [
+    const result = await generator.generate({ outputDir: directory, maxOutputBytes: 240, cards: [
       { id: 'one', frontPath: '/a.png' }, { id: 'two', frontPath: '/b.png', backPath: '/c.png' },
     ] });
     expect(result.images).toEqual([{ id: 'one' }, { id: 'two' }]);
     expect(result.artifacts.map(artifact => artifact.size)).toEqual([60, 60]);
-    expect((await fs.readdir(directory)).sort()).toEqual(['double-faced-001.pdf', 'fronts.pdf']);
+    expect(result.stackDownloads.map(artifact => artifact.size)).toEqual([60, 60]);
+    expect((await fs.readdir(directory)).sort()).toEqual(['double-faced-001.pdf', 'fronts.pdf', 'stack-backs.pdf', 'stack-fronts.pdf']);
+  });
+
+  it('accounts for both downloads and cleans up a failed backs assembly before publishing', async () => {
+    const directory = await temp();
+    const runtime = { capture: () => ({ directory: '/runtime', revision: 'fixed' }) };
+    const limits = [];
+    const run = async (_command, args) => {
+      const request = JSON.parse(await fs.readFile(args[2], 'utf8'));
+      if (args[1] === 'chunk') {
+        await fs.writeFile(path.join(request.directory, 'sheet.pdf'), Buffer.alloc(50));
+        await fs.writeFile(path.join(request.directory, 'result.json'), '{"images":[]}');
+      } else {
+        if (args[1] === 'stack') limits.push(request.byteLimit);
+        await fs.writeFile(request.output, Buffer.alloc(50));
+      }
+    };
+    const generator = createPrintGenerator({ runtime, run });
+    await expect(generator.generate({ outputDir: directory, maxOutputBytes: 149, cards: [
+      { id: 'paired-token', frontPath: '/a', backPath: '/b' },
+    ] })).rejects.toThrow('remaining job storage budget');
+    expect(limits).toEqual([99, 49]);
+    expect(await fs.readdir(directory)).toEqual([]);
+  });
+
+  it('rolls back every published packet and download when canceled during the final link', async () => {
+    const directory = await temp();
+    const controller = new AbortController();
+    const runtime = { capture: () => ({ directory: '/runtime', revision: 'fixed' }) };
+    const run = async (_command, args) => {
+      const request = JSON.parse(await fs.readFile(args[2], 'utf8'));
+      if (args[1] === 'chunk') {
+        await fs.writeFile(path.join(request.directory, 'sheet.pdf'), 'paired');
+        await fs.writeFile(path.join(request.directory, 'result.json'), '{"images":[]}');
+      } else await fs.copyFile(request.inputs[0], request.output);
+    };
+    const link = fs.link.bind(fs);
+    const publication = vi.spyOn(fs, 'link').mockImplementation(async (source, destination) => {
+      await link(source, destination);
+      if (path.basename(destination) === 'stack-backs.pdf') controller.abort(new Error('Canceled at publication'));
+    });
+    try {
+      await expect(createPrintGenerator({ runtime, run }).generate({ outputDir: directory, signal: controller.signal,
+        cards: [{ id: 'paired', frontPath: '/a', backPath: '/b' }],
+      })).rejects.toThrow('Canceled at publication');
+      expect(publication).toHaveBeenCalledTimes(3);
+      expect(await fs.readdir(directory)).toEqual([]);
+    } finally {
+      publication.mockRestore();
+    }
   });
 
   it('rejects excessive compressed page data before allocating a whole-deck merger', async () => {

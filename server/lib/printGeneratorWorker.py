@@ -185,6 +185,14 @@ def validate_pdf(filename, count, recipe, *, upstream=False):
         reader.close()
 
 
+def append_page_commands(page, writer, commands):
+    overlay = DecodedStreamObject()
+    overlay.set_data(("\n" + "\n".join(commands) + "\n").encode("ascii"))
+    contents = page.raw_get("/Contents")
+    contents = list(contents.get_object()) if isinstance(contents.get_object(), ArrayObject) else [contents]
+    page[NameObject("/Contents")] = ArrayObject([*contents, writer._add_object(overlay)])
+
+
 def identify_pages(filename, identification, labels, recipe="letter", *, refeed_front=False, proof_scale=False,
                    cut_guides=False, foil_profile=None):
     """Add vector identification in the sheet's printable margins."""
@@ -308,11 +316,7 @@ def identify_pages(filename, identification, labels, recipe="letter", *, refeed_
                                      f"{left:.6f} {y-2:g} m {left:.6f} {y+2:g} l S",
                                      f"{right:.6f} {y-2:g} m {right:.6f} {y+2:g} l S",
                                      f"BT /CLCPageIdentity 7 Tf 1 0 0 1 {label_at:g} {y+4:g} Tm (50 mm) Tj ET Q"))
-            overlay = DecodedStreamObject()
-            overlay.set_data(("\n" + "\n".join(commands) + "\n").encode("ascii"))
-            contents = page.raw_get("/Contents")
-            contents = list(contents.get_object()) if isinstance(contents.get_object(), ArrayObject) else [contents]
-            page[NameObject("/Contents")] = ArrayObject([*contents, writer._add_object(overlay)])
+            append_page_commands(page, writer, commands)
         with open(temporary, "wb") as destination:
             writer.write(destination)
         reader.close()
@@ -741,15 +745,13 @@ def chunk(request):
     (directory / "result.json").write_text(json.dumps(result))
 
 
-def merge(request):
-    recipe = paper_key(request)
+def merge_pages(output, recipe, inputs, page_count):
     if recipe in DAHLE_PAPER:
         size = "A4" if recipe == DAHLE_A4_PUNCH else "US Letter"
         title, creator = f"CLC {size} 3x3 - Dahle 550 + 63x88 R3 Punch", "CLC"
     else:
         title = f"CLC household-{recipe}-v{APPROVED_PAPER[recipe]['version']}"
         creator = "CLC / Silhouette Card Maker"
-    output = Path(request["output"])
     with tempfile.TemporaryDirectory(prefix=".merge-", dir=output.parent) as temporary:
         metadata = Path(temporary) / "metadata.pdf"
         merged = Path(temporary) / "merged.pdf"
@@ -758,12 +760,76 @@ def merge(request):
         writer.write(metadata)
         # qpdf copies streams from the sheet files on disk as it writes the
         # output. Preserve the artwork bytes, resource dictionaries, and page order.
-        inputs = [f"--file={filename}" for filename in request["inputs"]]
         subprocess.run(["qpdf", "--suppress-recovery", "--stream-data=preserve", "--keep-files-open=n",
                         "--remove-unreferenced-resources=no", "--deterministic-id", str(metadata),
                         "--pages", *inputs, "--", str(merged)], stdin=subprocess.DEVNULL, check=True, timeout=105)
-        validate_pdf(merged, request["pageCount"], recipe)
+        validate_pdf(merged, page_count, recipe)
         merged.replace(output)
+
+
+def merge(request):
+    merge_pages(Path(request["output"]), paper_key(request),
+                [f"--file={filename}" for filename in request["inputs"]], request["pageCount"])
+
+
+def stack_packet_page(filename, output, recipe, front, number, count):
+    # Clone only one finished packet page at a time. Image streams, slot transforms,
+    # cut guides and the original batch identification pass through unchanged.
+    with open(filename, "rb") as source:
+        reader = PdfReader(source, strict=True)
+        if len(reader.pages) != 2:
+            raise ValueError("A numbered stack sheet needs an exact front and back packet")
+        writer = PdfWriter()
+        page = writer.add_page(reader.pages[0 if front else 1])
+        resources = page["/Resources"]
+        fonts = resources["/Font"]
+        fonts[NameObject("/CLCStackLabel")] = writer._add_object(DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Courier-Bold"),
+        }))
+        label = f"{'SAVE FOR BACK' if front else 'BACK'} {number}/{count}"
+        width, height = float(page.mediabox.width), float(page.mediabox.height)
+        size = 10
+        advance = 0.6 * size * len(label)
+        if recipe == DAHLE_LETTER_PUNCH:
+            # The Letter grid leaves only 3.2 mm above the first strip. Center
+            # the tag within the right margin of strip 2, clear of the cut lines.
+            matrix = f"0 1 -1 0 {width - 4.5 * POINTS_PER_MM:.5f} {(height - advance) / 2:.5f}"
+        else:
+            # Opposite the packet ID, below the batch name and above the grid.
+            baseline = {DAHLE_A4_PUNCH: 31, "letter": 42}.get(recipe, 36)
+            matrix = f"1 0 0 1 {width - 66 - advance:.5f} {height - baseline:.5f}"
+        append_page_commands(page, writer, ["q 0 g BT", f"/CLCStackLabel {size} Tf 100 Tz {matrix} Tm",
+                                             f"({label}) Tj ET Q"])
+        writer.write(output)
+        writer.close()
+        reader.close()
+
+
+def stack(request):
+    recipe = paper_key(request)
+    packets = request["inputs"]
+    side = request["side"]
+    if recipe not in ("letter", *PORTRAIT_PRESETS, *DAHLE_PAPER) or side not in ("fronts", "backs") or not packets:
+        raise ValueError("Numbered stacks require an active layout with front and back packets")
+    front = side == "fronts"
+    output = Path(request["output"])
+    ordinary = request.get("ordinary")
+    if ordinary and not front:
+        raise ValueError("A backs stack cannot include single-sided sheets")
+    staged_bytes = Path(ordinary).stat().st_size if ordinary else 0
+    with tempfile.TemporaryDirectory(prefix=".stack-", dir=output.parent) as temporary:
+        # Reverse Order in the driver prints the PDF's last page first.
+        # After all numbered sheets, ordinary sheets should print in deck order.
+        pages = [f"--file={ordinary}", "--range=z-1"] if ordinary else []
+        for number in range(len(packets), 0, -1):
+            selected = Path(temporary) / f"{number}.pdf"
+            stack_packet_page(packets[number - 1], selected, recipe, front, number, len(packets))
+            staged_bytes += selected.stat().st_size
+            if staged_bytes > request["byteLimit"]:
+                raise ValueError("Stack PDF exceeds the remaining job storage budget")
+            pages.append(f"--file={selected}")
+        merge_pages(output, recipe, pages, request["pageCount"])
 
 
 def proof(request):
@@ -923,6 +989,20 @@ def smoke_paper(source, directory, cards, recipe):
         # Exercise the merger as part of activation, too.
         merge({"inputs": [str(working / "sheet.pdf")], "output": str(working / "merged.pdf"),
                **request_paper, "pageCount": 2 if double_faced else 1})
+    if recipe == "letter":
+        # Exercise both numbered downloads before activating a new worker and
+        # qpdf combination, using the sheets whose geometry was checked above.
+        for side in ("fronts", "backs"):
+            fronts = side == "fronts"
+            output = directory / f"stack-{side}.pdf"
+            stack({**request_paper, "side": side, "inputs": [directory / f"letter-{mode}" / "merged.pdf" for mode in ("dfc", "mixed")],
+                   **({"ordinary": directory / "letter-ordinary" / "merged.pdf"} if fronts else {}),
+                   "output": output, "pageCount": 3 if fronts else 2, "byteLimit": 128 * 1024 * 1024})
+            with PdfReader(output) as reader:
+                ordered = list(reversed(reader.pages))
+                for number in (1, 2):
+                    if f"{'SAVE FOR BACK' if fronts else 'BACK'} {number}/2" not in ordered[number - 1].extract_text():
+                        raise ValueError("Numbered stack downloads must print matching sides in pickup order")
 
 
 if __name__ == "__main__":
@@ -932,6 +1012,8 @@ if __name__ == "__main__":
         chunk(json.loads(Path(sys.argv[2]).read_text()))
     elif sys.argv[1] == "merge":
         merge(json.loads(Path(sys.argv[2]).read_text()))
+    elif sys.argv[1] == "stack":
+        stack(json.loads(Path(sys.argv[2]).read_text()))
     elif sys.argv[1] == "proof":
         proof(json.loads(Path(sys.argv[2]).read_text()))
     elif sys.argv[1] == "upstream":

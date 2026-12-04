@@ -51,7 +51,7 @@ function startPdfDownload(req, res, deck) {
   const authorization = req.get('authorization');
   const job = getOwnedPrintJob(userId, deck, jobId);
   if (!job.manifestSha256 || job.state === 'expired') throw printError(unavailablePdf, 410);
-  const artifact = job.artifacts.find(item => item.id === artifactId);
+  const artifact = job.artifacts.find(item => item.id === artifactId) ?? job.stackDownloads?.find(item => item.id === artifactId);
   if (!artifact) throw printError(unavailablePdf, 404);
   if (downloadGrants.size >= 256 || [...downloadGrants.values()].filter(grant => grant.userId === userId).length >= 8) {
     throw printError('Too many PDF downloads are starting. Try again shortly.', 429);
