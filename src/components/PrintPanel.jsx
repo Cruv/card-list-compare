@@ -5,7 +5,7 @@ import DeckInput from './DeckInput';
 import PrintPaperProof from './PrintPaperProof';
 import PrintArtPicker from './PrintArtPicker';
 import PrintTokenPicker from './PrintTokenPicker';
-import { addPrintTokens, printTokenSourceCards } from '../lib/printTokenSelection';
+import { addPrintTokens, printTokenSourceCards, reviewedTokenSidesMatch } from '../lib/printTokenSelection';
 import { printCardKey } from '../lib/printSelection';
 import PrintBatchSwaps from './PrintBatchSwaps';
 import PrintFoilProfileSelect from './PrintFoilProfileSelect';
@@ -596,6 +596,9 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       });
       if (revision !== revisionRef.current) return;
       if (tokensOnly && (data.plan.mode !== 'tokens' || data.plan.target?.id !== tokenInput.snapshotId)) throw new Error('The server did not review the selected deck tokens. Review the list again.');
+      if (!reviewedTokenSidesMatch(tokensOnly ? tokenInput.printingOverrides : nextOverrides, data.plan.printingOverrides)) {
+        throw new Error('The server did not confirm your selected token faces and quantities. Refresh the app and review the list again.');
+      }
       if ((data.plan.dahleCutGuides === true) !== selectedDahleCutGuides || data.plan.dahleAlignmentMarks === true) throw new Error('The reviewed marks did not match this layout. Review the print list again.');
       if (data.plan.foilProfile !== selectedFoilProfile) throw new Error('The reviewed foil color did not match your selection. Review the print list again.');
       setPlan(data.plan);

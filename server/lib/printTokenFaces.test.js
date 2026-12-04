@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { printCardKey } from '../../src/lib/printSelection.js';
+import { addPrintTokens } from '../../src/lib/printTokenSelection.js';
 import { prepareFrozenPrintImages, preparePrintImages } from './printQueueImages.js';
 import { buildPrintPlan, sha256 } from './printQueuePlan.js';
 
@@ -121,6 +122,12 @@ it('rejects unknown sides before resolving artwork', async () => {
   expect(fetchFixture).not.toHaveBeenCalled();
 });
 
+it.each([0, 251, 1.5, '2'])('rejects an invalid front-only copy count of %s before lookup', async frontOnlyQuantity => {
+  await expect(buildPrintPlan(1, null, { cardText: '1 Angel // Demon (tset) [2]',
+    printingOverrides: [{ ...tokenBack(paired), tokenSides: 'both', frontOnlyQuantity }] })).rejects.toThrow('Front-only token copies');
+  expect(fetchFixture).not.toHaveBeenCalled();
+});
+
 it('reviews multiple exact back printings for one front and counts each pair as one physical copy', async () => {
   cards = [token, treasure, vampire];
   const backs = [tokenBack(vampire, 2), tokenBack(treasure)];
@@ -155,6 +162,20 @@ it('uses the matching added quantities for both faces when the same token is alr
     { isDFC: true, quantity: 1, baseQuantity: 0, additionalQuantity: 1 },
     { isDFC: false, quantity: 2, baseQuantity: 2, additionalQuantity: 0 },
   ]);
+});
+
+it('keeps existing native backs when other copies of the same printing get custom or front-only faces', async () => {
+  cards = [paired, treasure];
+  const native = { ...paired, setCode: paired.set, collectorNumber: paired.collector_number, faces: paired.card_faces };
+  const other = { ...treasure, setCode: treasure.set, collectorNumber: treasure.collector_number };
+  const cardText = '2 Angel // Demon (tset) [2]';
+  let added = addPrintTokens('', [], [], [], { pairs: [{ front: native, back: other, quantity: 1 }] });
+  const reviewExtras = () => buildPrintPlan(1, null, { cardText, additionalCardText: added.text, printingOverrides: added.printingOverrides });
+  const expectedFaces = plan => plan.resolvedCards.map(card => [card.quantity, card.additionalQuantity, ...card.faceNames]);
+  expect(expectedFaces(await reviewExtras())).toEqual([[1, 1, 'Angel', 'Treasure'], [2, 0, 'Angel', 'Demon']]);
+  added = addPrintTokens(added.text, [], added.printingOverrides, [], { pairs: [{ front: native, quantity: 2 }], otherText: cardText });
+  added = addPrintTokens(added.text, [], added.printingOverrides, [], { pairs: [{ front: native, quantity: 1, nativeBack: true }], otherText: cardText });
+  expect(expectedFaces(await reviewExtras())).toEqual([[1, 1, 'Angel', 'Treasure'], [2, 2, 'Angel'], [3, 1, 'Angel', 'Demon']]);
 });
 
 it('keeps genuine backs for remaining copies after replacing some with another token face', async () => {

@@ -32,6 +32,8 @@ const firstPage = [token(1), token(2)];
 const secondPage = [token(3)];
 const related = [token(1, 'Treasure'), token(2, 'Vampire')];
 const clue = token(3, 'Clue');
+const native = { ...token(4, 'Angel // Demon'), layout: 'double_faced_token', image_uris: undefined,
+  card_faces: [{ name: 'Angel', image_uris: artwork(4) }, { name: 'Demon', image_uris: artwork(5) }] };
 const creator = { id: id(10), oracle_id: id(11), name: creatorName, set: 'm15', collector_number: '145',
   image_uris: artwork(10), layout: 'normal', all_parts: firstPage.map(printing => ({ id: printing.id, component: 'token' })) };
 const capabilities = { canQueue: true, stationConfigured: true, paperSizes: ['letter'], printPresets: [] };
@@ -52,6 +54,7 @@ try {
     const planRequests = [];
     const createRequests = [];
     let job;
+    let omitFrontOnlyQuantity = false;
     await page.addInitScript(() => localStorage.setItem('clc-auth-token', 'disposable-token-fixture'));
     try {
       await page.route('**/*', async route => {
@@ -69,6 +72,7 @@ try {
         if (url.pathname === '/api/decks/12/snapshots/98') return send({ snapshot: priorSnapshot });
         if (url.pathname === '/api/scryfall/cards/search') {
           if (tracked) return send({ data: [clue], has_more: false });
+          if (url.searchParams.get('q').includes('Angel')) return send({ data: [native], has_more: false });
           if (url.searchParams.get('q').includes('Treasure')) return send({ data: related, has_more: false });
           const first = url.searchParams.get('page') === '1';
           return send({ data: first ? firstPage : secondPage, has_more: first });
@@ -88,6 +92,10 @@ try {
         if (url.pathname === planPath) {
           const body = request.postDataJSON();
           planRequests.push(body);
+          if (omitFrontOnlyQuantity) {
+            return send({ capabilities, generator, plan: { ...body,
+              printingOverrides: body.printingOverrides.map(({ frontOnlyQuantity: _ignored, ...rest }) => rest) } });
+          }
           if (tracked && body.mode === 'changes') {
             const card = { selectionKey: JSON.stringify([creatorName.toLowerCase(), 'm15', '145']), displayName: creatorName,
               setCode: 'm15', collectorNumber: '145', quantity: 1, baseQuantity: 1 };
@@ -95,7 +103,7 @@ try {
               cards: [card], resolvedCards: [{ ...card, isDFC: false, errors: [], faces: [] }], totalCopies: 1, ordinaryCopies: 1,
               doubleFacedCopies: 0, readyToGenerate: true } });
           }
-          const printings = tracked || body.cardText?.includes('Treasure') ? [...related, clue] : firstPage;
+          const printings = tracked || body.cardText?.includes('Treasure') ? [...related, clue] : [...firstPage, native];
           const cards = body.printingOverrides.map((printing, index) => {
             const front = printings.find(item => item.id === printing.scryfallId);
             return { ...printing, displayName: front.name, setCode: front.set, collectorNumber: front.collector_number,
@@ -141,6 +149,17 @@ try {
         assert.equal(await dialog.getByRole('checkbox', { name: 'Print tokens double-sided' }).isChecked(), true);
         await dialog.getByText(`From ${creatorName}`, { exact: true }).first().waitFor();
         await dialog.getByRole('button', { name: 'Select all shown' }).click();
+        const treasureCopies = dialog.getByRole('spinbutton', { name: 'Copies of Treasure (TSET #1)' });
+        const vampireCopies = dialog.getByRole('spinbutton', { name: 'Copies of Vampire (TSET #2)' });
+        await treasureCopies.fill('250');
+        await vampireCopies.fill('250');
+        assert.equal(await dialog.getByRole('button', { name: 'Review 250 tokens', exact: true }).count(), 1);
+        const duplex = dialog.getByRole('checkbox', { name: 'Print tokens double-sided' });
+        await duplex.uncheck();
+        assert.equal(await dialog.getByRole('button', { name: 'Review selected tokens' }).isDisabled(), true);
+        await duplex.check();
+        await treasureCopies.fill('1');
+        await vampireCopies.fill('1');
         await dialog.getByRole('button', { name: 'Review 1 token', exact: true }).click();
         await review.getByRole('heading', { name: 'Review your tokens' }).waitFor();
         assert.equal(await review.getByText(creatorName, { exact: true }).count(), 0);
@@ -254,6 +273,25 @@ try {
         assert.deepEqual(planRequests.at(-1).printingOverrides, [{ ...selectedPrinting(1, 'front', 'Treasure'),
           tokenBacks: [{ ...printingChoice(2, 'Vampire'), quantity: 1 }] }]);
         console.log('Mobile Chrome preserved a paired back after editing unrelated standalone source text.');
+        await page.getByRole('button', { name: 'Edit source list' }).click();
+        const original = '2 Angel // Demon (tset) [4]';
+        await source.fill(original);
+        await open.click();
+        await dialog.getByRole('searchbox', { name: 'Search tokens' }).fill('Angel');
+        await dialog.getByRole('button', { name: 'Search', exact: true }).click();
+        await selectToken(dialog, 4, native.name).check();
+        await sides.uncheck();
+        await dialog.getByRole('button', { name: 'Add 1 token', exact: true }).click();
+        omitFrontOnlyQuantity = true;
+        await page.getByRole('button', { name: 'Review print list', exact: true }).click();
+        await page.getByText(/server did not confirm your selected token faces/).waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Generate PDFs', exact: true }).count(), 0);
+        omitFrontOnlyQuantity = false;
+        await page.getByRole('button', { name: 'Review print list', exact: true }).click();
+        await page.getByRole('region', { name: 'Print list review' }).waitFor();
+        assert.equal(planRequests.at(-1).cardText, original);
+        assert.equal(planRequests.at(-1).additionalCardText, '1 Angel // Demon (tset) [4]');
+        assert.deepEqual(planRequests.at(-1).printingOverrides, [{ ...selectedPrinting(4, 'both', 'Angel'), frontOnlyQuantity: 1 }]);
       }
     } finally { await page.close(); }
   }

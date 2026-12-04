@@ -235,6 +235,9 @@ describe('durable print creation recovery', () => {
     const tokens = { ...request, mode: 'tokens', artSource: 'scryfall', additionalCardText: '1 Goblin (tmh3) [8]', printingOverrides: [printing] };
     expect(read(tokens)).toMatchObject(tokens);
     expect(read({ ...tokens, printingOverrides: [{ ...printing, tokenSides: 'invalid' }] })).toBeNull();
+    const selected = { ...tokens, printingOverrides: [{ ...printing, frontOnlyQuantity: 1 }] };
+    expect(read(selected)).toEqual(expect.objectContaining(selected));
+    expect(read({ ...tokens, printingOverrides: [{ ...printing, frontOnlyQuantity: -1 }] })).toBeNull();
     expect(read({ ...tokens, additionalCardText: '' })).toBeNull();
   });
   it('recovers exact paired backs and preserves them when saving other deck artwork', () => {

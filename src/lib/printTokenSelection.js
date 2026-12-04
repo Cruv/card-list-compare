@@ -6,6 +6,17 @@ export function printTokenSourceCards(text, includeSideboard) {
   return [...mainboard.values(), ...(includeSideboard ? sideboard.values() : [])];
 }
 
+export function reviewedTokenSidesMatch(requested, reviewed = []) {
+  return requested.filter(choice => choice.tokenSides).every(choice => {
+    const actual = reviewed.find(item => item.selectionKey === choice.selectionKey);
+    if (actual?.scryfallId !== choice.scryfallId || actual.tokenSides !== choice.tokenSides
+      || actual.frontOnlyQuantity !== choice.frontOnlyQuantity) return false;
+    const backs = choice.tokenBacks ?? [];
+    return (actual.tokenBacks?.length ?? 0) === backs.length && backs.every(back =>
+      actual.tokenBacks.some(item => item.selectionKey === back.selectionKey && item.scryfallId === back.scryfallId && item.quantity === back.quantity));
+  });
+}
+
 /** The print API accepts exact deck lines and batch-only art choices on both print paths. */
 export function addPrintTokens(text, choices, overrides, pendingArt = [], { doubleSided, pairs, otherText = '' } = {}) {
   const selected = new Map(overrides.map(choice => [choice.selectionKey, choice]));
@@ -33,15 +44,18 @@ export function addPrintTokens(text, choices, overrides, pendingArt = [], { doub
     }
     const next = { ...previous, selectionKey: key, scryfallId: token.id };
     if (pairs) {
-      // The flag controls the copies without a separately selected back.
+      // Native backs belong to every existing copy. Count just the new copies
+      // explicitly requested front-only. Legacy whole-printing preferences persist.
+      const preserveNative = token.faces?.length === 2 && fallbacks.get(key) !== 'front';
       if (!back) {
-        const fallback = nativeBack ? 'both' : 'front';
+        const fallback = preserveNative || nativeBack ? 'both' : 'front';
         if (fallbacks.has(key) && fallbacks.get(key) !== fallback) {
           throw new Error(`${token.name} already has copies with different side settings. Use a different printing or remove those copies first.`);
         }
         fallbacks.set(key, fallback);
+        if (preserveNative && !nativeBack) next.frontOnlyQuantity = (previous?.frontOnlyQuantity ?? 0) + quantity;
       }
-      next.tokenSides = fallbacks.get(key) ?? 'front';
+      next.tokenSides = fallbacks.get(key) ?? (preserveNative ? 'both' : 'front');
       if (back) {
         const backKey = printCardKey(back);
         const backs = new Map(previous?.tokenBacks?.map(choice => [choice.selectionKey, choice]));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPrintTokens, printTokenSourceCards } from './printTokenSelection';
+import { addPrintTokens, printTokenSourceCards, reviewedTokenSidesMatch } from './printTokenSelection';
 import { loadStandalonePrintDraft, loadPrintCreationIntent } from './printReview';
 import { printCardKey } from './printSelection';
 
@@ -10,6 +10,16 @@ const selection = (token, quantity = 1) => ({ token, quantity });
 const override = token => ({ selectionKey: printCardKey(token), scryfallId: token.id });
 
 describe('including token copies in a print list', () => {
+  it('requires the server to review the exact token sides even when it sorts the back choices', () => {
+    const a = { ...override(another), quantity: 1 }, b = { ...override(other), quantity: 3 };
+    const choice = { ...override(token), tokenSides: 'both', frontOnlyQuantity: 2, tokenBacks: [a, b] };
+    expect(reviewedTokenSidesMatch([choice], [{ ...choice, tokenBacks: [b, a] }])).toBe(true);
+    for (const reviewed of [[], [override(token)], [{ ...choice, frontOnlyQuantity: undefined }],
+      [{ ...choice, tokenBacks: [a] }], [{ ...choice, tokenBacks: [a, { ...b, quantity: 1 }] }]]) {
+      expect(reviewedTokenSidesMatch([choice], reviewed)).toBe(false);
+    }
+    expect(reviewedTokenSidesMatch([override(token)])).toBe(true);
+  });
   it('applies the chosen sides to newly picked tokens and preserves the choice on other printings', () => {
     const frontOnly = { ...override(token), tokenSides: 'front' };
     const batch = addPrintTokens('1 Treasure (tfin) [25]', [selection(other), selection(another)], [frontOnly], [], { doubleSided: true });
