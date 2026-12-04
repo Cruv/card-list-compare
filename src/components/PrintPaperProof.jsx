@@ -25,7 +25,7 @@ export default function PrintPaperProof({ userId, selectedPaper, selectedMarks, 
   const punchLayout = PRINT_PAPER[paper].punchLayout;
   const dahle = !!punchLayout;
   const marks = !dahle && (marksOverride ?? (paper === selectedPaper ? selectedMarks : true));
-  const dahleCutGuides = dahle && (dahleCutGuidesOverride ?? (paper === selectedPaper && selectedDahleCutGuides));
+  const dahleCutGuides = dahle && (dahleCutGuidesOverride ?? (paper === selectedPaper ? selectedDahleCutGuides : true));
   const runtimeRevision = generator?.revision;
   const adapterHash = generator?.adapterHash;
   const available = Boolean(generator?.available);

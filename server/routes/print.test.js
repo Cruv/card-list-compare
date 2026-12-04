@@ -1105,6 +1105,75 @@ describe('global print batch history', () => {
   });
 });
 
+describe('saved-deck token-only batches', () => {
+  const treasure = { displayName: 'Treasure', setCode: 'TMKM', collectorNumber: '8' };
+  const goblin = { displayName: 'Goblin', setCode: 'TLCI', collectorNumber: '1' };
+  const treasureId = '6b004776-7633-4d3d-a59f-17bf1fa9d533';
+  const goblinId = 'eee24fdf-0f85-436c-8ce2-cc860f223b51';
+  const chosen = (card, scryfallId) => ({ selectionKey: printCardKey(card), scryfallId, tokenSides: 'front' });
+  const selection = { mode: 'tokens', targetSnapshotId: 1, additionalCardText: '2 Treasure (TMKM) [8]\n1 Goblin (TLCI) [1]',
+    printingOverrides: [chosen(treasure, treasureId), chosen(goblin, goblinId)] };
+  const review = (body, token) => request('/api/decks/1/print-plan', { method: 'POST', body, token });
+  function lookup(cards, options = {}) {
+    return cards.map(card => ({ ...card, scryfallId: card.requestedScryfallId, isPaperToken: true,
+      layout: 'token', isDFC: false, faceNames: [card.displayName], imageUrls: { front: 'https://cards.scryfall.io/token.png' },
+      lookupFailures: [], ...options }));
+  }
+
+  it('prints only selected tokens, keeps the batch on the source deck, and skips inventory staging', async () => {
+    db.run('UPDATE tracked_decks SET paper_snapshot_id = 1 WHERE id = 1');
+    const deckBefore = db.get('SELECT * FROM tracked_decks WHERE id = 1');
+    const snapshotBefore = db.get('SELECT * FROM deck_snapshots WHERE id = 1');
+    const bridge = await import('../lib/manasyncBridge.js'); bridge.initBridgeSchema();
+    services.fetchCardImageUrls.mockImplementation(async cards => lookup(cards));
+    const body = { ...selection, excludedCards: [printCardKey(goblin)] };
+    const reply = await review(body);
+    expect(reply.status).toBe(200);
+    const { plan } = await reply.json();
+    expect(plan).toMatchObject({ mode: 'tokens', deckId: 1, source: null, target: { id: 1 }, totalCopies: 2,
+      ordinaryCopies: 2, doubleFacedCopies: 0, readyToGenerate: true });
+    expect(plan.cards).toEqual([expect.objectContaining({ ...treasure, quantity: 2, baseQuantity: 2, additionalQuantity: 0 })]);
+    expect(plan.removedCards).toEqual([expect.objectContaining({ ...goblin, quantity: 1 })]);
+    expect(plan.target.text).toBeUndefined();
+    const post = { ...body, idempotencyKey: crypto.randomUUID(), expectedPlanHash: plan.planHash };
+    const createResponse = await request('/api/decks/1/print-jobs', { method: 'POST', body: post });
+    expect(createResponse.status).toBe(202);
+    const { job } = await createResponse.json();
+    const replay = await request('/api/decks/1/print-jobs', { method: 'POST', body: post });
+    expect(replay.status).toBe(200);
+    expect((await replay.json()).job.id).toBe(job.id);
+
+    await queue.processNextPrintJob();
+    const ready = queue.getOwnedPrintJob(1, 1, job.id);
+    expect(ready).toMatchObject({ state: 'ready', mode: 'tokens', deckId: 1, totalCopies: 2, artifacts: [{ cardCount: 2 }] });
+    expect((await request(`/api/decks/1/print-jobs/${job.id}/manifest`, { token: 'user-2' })).status).toBe(404);
+    expect(queue.ownedPrintManifest(1, 1, job.id).copies.map(card => card.displayName)).toEqual(['Treasure', 'Treasure']);
+    const { stagePrintJob } = await import('../lib/printJobBridge.js');
+    expect(() => stagePrintJob(1, job.id)).toThrow('Token-only batches do not use proxy inventory confirmation');
+    await (await import('../lib/pendingProxyPlans.js')).processPendingProxyPlans();
+    expect(queue.getOwnedPrintJob(1, 1, job.id).proxyStagingError).toBeNull();
+    expect(bridge.listQueue(1)).toEqual([]);
+    expect(db.get('SELECT COUNT(*) AS count FROM manasync_pending_proxy_plans').count).toBe(0);
+    expect(db.get('SELECT * FROM tracked_decks WHERE id = 1')).toEqual(deckBefore);
+    expect(db.get('SELECT * FROM deck_snapshots WHERE id = 1')).toEqual(snapshotBefore);
+  });
+
+  it('requires a deck owned by the caller and exact verified token printings', async () => {
+    expect((await review(selection, 'user-2')).status).toBe(404);
+    expect((await review({ ...selection, targetSnapshotId: 2 })).status).toBe(404);
+    expect((await review({ ...selection, printingOverrides: [] })).status).toBe(400);
+    expect((await review({ ...selection, artSource: 'saved-mpc' })).status).toBe(400);
+    expect(services.fetchCardImageUrls).not.toHaveBeenCalled();
+    for (const wrongPrinting of [{ isPaperToken: false }, { setCode: 'different' }, { scryfallId: goblinId }]) {
+      services.fetchCardImageUrls.mockImplementationOnce(async cards => lookup(cards, wrongPrinting));
+      const response = await review(selection);
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/exact English paper token printing/);
+    }
+    expect(db.get('SELECT COUNT(*) AS count FROM print_jobs').count).toBe(0);
+  });
+});
+
 describe('standalone print lists', () => {
   it('allows new batches behind queued work while limiting simultaneous PDF preparations', async () => {
     const queuedIds = [];

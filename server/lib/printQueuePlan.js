@@ -99,9 +99,10 @@ function readPrintInputs(userId, deckId, options = {}) {
   const deck = get('SELECT * FROM tracked_decks WHERE id = ? AND user_id = ?', [deckId, userId]);
   if (!deck) throw printError('Deck not found', 404);
   const mode = options.mode || 'full';
-  if (!['full', 'changes'].includes(mode)) throw printError('mode must be full or changes');
+  if (!['full', 'changes', 'tokens'].includes(mode)) throw printError('mode must be full, changes or tokens');
   const artSource = options.artSource || 'scryfall';
   if (!['scryfall', 'saved-mpc'].includes(artSource)) throw printError('artSource must be scryfall or saved-mpc');
+  if (mode === 'tokens' && artSource !== 'scryfall') throw printError('Token-only batches use Scryfall artwork');
   const includeSideboard = flag(options.includeSideboard, false, 'includeSideboard');
   const replacePrintings = flag(options.replacePrintings, false, 'replacePrintings');
   const targetId = positiveId(options.targetSnapshotId, 'targetSnapshotId');
@@ -118,7 +119,8 @@ function readPrintInputs(userId, deckId, options = {}) {
       throw printError('The baseline must be the target snapshot or an earlier version');
     }
   }
-  const cards = planPhysicalCopies(target.deck_text, source?.deck_text, { includeSideboard, replacePrintings, maxCopies: Infinity });
+  const cards = mode === 'tokens' ? []
+    : planPhysicalCopies(target.deck_text, source?.deck_text, { includeSideboard, replacePrintings, maxCopies: Infinity });
   let overrides = [];
   if (artSource === 'saved-mpc') {
     try { overrides = JSON.parse(deck.mpc_art_overrides || '[]'); } catch { throw printError('Saved artwork is invalid. Save the artwork choices again.'); }
@@ -209,7 +211,7 @@ function validateStandalonePrintText(text, label = 'Print-list') {
 
 /** Edits affect this print order only; the source snapshot/list stays immutable. */
 function selectPrintInputs(inputs, options) {
-  const excludeBasicLands = flag(options.excludeBasicLands, true, 'excludeBasicLands');
+  const excludeBasicLands = flag(options.excludeBasicLands, true, 'excludeBasicLands') && inputs.mode !== 'tokens';
   const excluded = options.excludedCards ?? [];
   if (!Array.isArray(excluded) || excluded.length > 1000 || excluded.some(key => typeof key !== 'string' || key.length > 1000)) {
     throw printError('excludedCards must contain at most 1000 card selection keys');
@@ -234,10 +236,14 @@ function selectPrintInputs(inputs, options) {
     try { tuple = JSON.parse(override.selectionKey); } catch { throw printError('Invalid printing selection key'); }
     if (!Array.isArray(tuple) || tuple.length !== 3 || tuple.some(value => typeof value !== 'string')
       || printCardKey({ displayName: tuple[0], setCode: tuple[1], collectorNumber: tuple[2] }) !== override.selectionKey) throw printError('Invalid printing selection key');
+    const { tokenSides } = override;
+    if (tokenSides !== undefined && (!['front', 'both'].includes(tokenSides) || !tuple[1] || !tuple[2])) {
+      throw printError('Token sides require an exact printing and must be front or both');
+    }
     if (selectedPrintings.has(override.selectionKey)) throw printError('A card can have only one selected printing');
-    selectedPrintings.set(override.selectionKey, override.scryfallId.toLowerCase());
+    selectedPrintings.set(override.selectionKey, { scryfallId: override.scryfallId.toLowerCase(), ...(tokenSides === undefined ? {} : { tokenSides }) });
   }
-  const printingOverrides = [...selectedPrintings].sort(([a], [b]) => a.localeCompare(b)).map(([selectionKey, scryfallId]) => ({ selectionKey, scryfallId }));
+  const printingOverrides = [...selectedPrintings].sort(([a], [b]) => a.localeCompare(b)).map(([selectionKey, choice]) => ({ selectionKey, ...choice }));
   const additionalCardText = options.additionalCardText ?? '';
   if (typeof additionalCardText !== 'string' || additionalCardText.length > MAX_PRINT_LIST_TEXT_LENGTH) throw printError(`Extra cards must be text of at most ${MAX_PRINT_LIST_TEXT_LENGTH.toLocaleString('en-US')} characters`);
   if (containsControls(additionalCardText, true)) throw printError('Extra cards contain unsupported control characters');
@@ -254,9 +260,12 @@ function selectPrintInputs(inputs, options) {
       baseQuantity: previous.baseQuantity + row.baseQuantity, additionalQuantity: previous.additionalQuantity + row.additionalQuantity } : row);
   };
   inputs.cards.forEach(card => add(card, 'base'));
-  extras.forEach(card => add(card, 'additional'));
-  const cards = [...selected.values()].map(card => selectedPrintings.has(card.selectionKey)
-    ? { ...card, requestedScryfallId: selectedPrintings.get(card.selectionKey), artSource: 'scryfall' } : card);
+  extras.forEach(card => add(card, inputs.mode === 'tokens' ? 'base' : 'additional'));
+  const cards = [...selected.values()].map(card => {
+    const choice = selectedPrintings.get(card.selectionKey);
+    return choice ? { ...card, requestedScryfallId: choice.scryfallId, artSource: 'scryfall',
+      ...(choice.tokenSides === undefined ? {} : { tokenSides: choice.tokenSides }) } : card;
+  });
   const totalCopies = cards.reduce((sum, card) => sum + card.quantity, 0);
   if (!Number.isSafeInteger(totalCopies) || totalCopies > MAX_PRINT_COPIES) throw printError(`PDF jobs support at most ${MAX_PRINT_COPIES} physical copies. This request needs ${totalCopies}.`);
   return { ...inputs, excludeBasicLands, excludedCards, printingOverrides, additionalCardText,
@@ -274,12 +283,33 @@ export function savedPrintArt(savedArtwork, card, face) {
     : exact.get(normalizedName(name));
 }
 
+function applyTokenFacePreference(card, requirePrintedLocator) {
+  if (!card.tokenSides || !card.scryfallId) return card;
+  if (card.isPaperToken !== true || String(card.scryfallId).toLowerCase() !== card.requestedScryfallId
+    || (requirePrintedLocator && card.selectionKey !== printCardKey(card))) {
+    throw printError(`Choose an exact English paper token printing for ${card.displayName}.`);
+  }
+  if (card.isDFC && card.faceNames?.length !== 2) return card;
+  const name = card.faceNames?.[0] || card.displayName;
+  const front = card.imageUrls?.front;
+  const thumbnail = card.thumbnailUrls?.front;
+  if (card.tokenSides === 'front') return { ...card, isDFC: false, faceNames: [name], imageUrls: { front },
+    thumbnailUrls: { front: thumbnail }, lookupFailures: card.lookupFailures?.filter(item => item.face !== 'back') };
+  if (card.isDFC) return card;
+  // Repeating the reviewed URL reuses the verified front bytes for both faces.
+  return { ...card, isDFC: true, faceNames: [name, name], imageUrls: { front, back: front },
+    thumbnailUrls: { front: thumbnail, back: thumbnail } };
+}
+
 /** Resolve exact printing/face identities before review; no image bytes are downloaded here. */
 export async function buildPrintPlan(userId, deckId, options = {}) {
   const { paperSize, printPreset } = newPrintPaperSelection(options.paperSize, options.printPreset);
   const guides = dahleGuideOptions(printPreset, options);
   const color = foilProfileOptions(printPreset, options);
   const inputs = selectPrintInputs(readPrintInputs(userId, deckId, options), options);
+  if (inputs.mode === 'tokens' && inputs.cards.some(card => !card.requestedScryfallId || !card.tokenSides || !card.setCode || !card.collectorNumber)) {
+    throw printError('Choose each exact token printing in the token picker.');
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('Artwork metadata review exceeded 60 seconds. Review the print list again.')), PRINT_METADATA_TIMEOUT_MS);
   timer.unref?.();
@@ -291,7 +321,8 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
     if (inputs.excludeBasicLands && isBasicLand(card)) { excludedBasicLands.push(card); return false; }
     return true;
   });
-  const resolvedCards = selectedResolved.map(card => {
+  const resolvedCards = selectedResolved.map(original => {
+    const card = applyTokenFacePreference(original, inputs.mode === 'tokens');
     const artSource = card.requestedScryfallId ? 'scryfall' : inputs.artSource;
     const identityKnown = !!card.scryfallId;
     const unsupported = card.layout === 'meld'

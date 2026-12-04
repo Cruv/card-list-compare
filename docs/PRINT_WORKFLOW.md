@@ -74,10 +74,16 @@ removed cards and options. One footer contains the final totals and generation a
 A compact current-job link remains available while preparing the next list.
 
 Choose **Add tokens** to browse tokens linked to your cards on Scryfall or search
-by token name. Select a printing and a copy count for each token. The print review
-includes those copies in the batch total and shows their artwork. You can start
-a tokens-only standalone list this way, or include tokens as extras in a deck
-or comparison batch.
+by token name. Select multiple printings with checkboxes or choose **Select all shown**.
+Each starts at one copy, with an optional quantity adjustment. **Print tokens
+double-sided** starts checked. Printings with two faces keep their paired artwork,
+and one-faced tokens use the same art on both sides. Uncheck it for front-only copies.
+You can start a tokens-only standalone list this way, or include tokens as extras
+in a deck or comparison batch.
+
+In a saved deck’s **Print** tab, choose **Tokens only** under **What to print** and
+select the tokens for the target snapshot. The batch includes just those copies,
+appears in the deck’s batch history, and skips ManaSync inventory confirmation.
 
 In a saved deck, Choose a whole snapshot or changes between an
 explicit baseline and target. The paper-deck marker is the default baseline when present;
@@ -109,7 +115,7 @@ Clear **Include Cameo registration marks** for hand cutting or a die cutter. The
 fronts and backs keep the same card positions, paper size, and thin sheet labels. Leave
 the option on for Cameo Print & Cut.
 
-Both Dahle layouts offer **Include strip cut lines and R3 corner guides**, off by
+Both Dahle layouts offer **Include strip cut lines and R3 corner guides**, on by
 default, in Prepare, alternate layout review, and the Dahle one-sheet proof. Use
 the four thin lime guides to cut 91 mm strips at the full sheet width. Frame the front
 of a card in the R3 die and nudge the strip in both directions until lime peeks through.

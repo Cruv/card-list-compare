@@ -10,6 +10,12 @@ const selection = (token, quantity = 1) => ({ token, quantity });
 const override = token => ({ selectionKey: printCardKey(token), scryfallId: token.id });
 
 describe('including token copies in a print list', () => {
+  it('applies the chosen sides to newly picked tokens and preserves the choice on other printings', () => {
+    const frontOnly = { ...override(token), tokenSides: 'front' };
+    const batch = addPrintTokens('1 Treasure (tfin) [25]', [selection(other), selection(another)], [frontOnly], [], { doubleSided: true });
+    expect(batch.printingOverrides).toEqual([frontOnly, { ...override(other), tokenSides: 'both' }, { ...override(another), tokenSides: 'both' }]);
+    expect(addPrintTokens('', [selection(other)], [], [], { doubleSided: false }).printingOverrides).toEqual([{ ...override(other), tokenSides: 'front' }]);
+  });
   it('retains same-name printings as distinct exact rows through review, draft restore and creation recovery', () => {
     const { text, printingOverrides } = addPrintTokens('', [selection(token, 3), selection(other)], []);
     expect(text).toBe('3 Treasure (tfin) [25]\n1 Treasure (tfin) [26]');

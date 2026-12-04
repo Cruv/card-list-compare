@@ -132,6 +132,19 @@ try {
       const counts = dialog.locator('.print-regeneration-counts dd');
       const generate = dialog.getByRole('button', { name: 'Generate PDFs', exact: true });
       await current.getByText('Fronts are printed. Backs are saved for later.', { exact: true }).waitFor();
+      if (!tracked) {
+        const pendingKey = `clc-print-layout-request:41:adhoc:${originalId}`;
+        await page.evaluate(({ key, planHash }) => localStorage.setItem(key, JSON.stringify({ paperSize: 'letter',
+          printPreset: 'dahle-letter-punch', registrationMarks: false, expectedPlanHash: planHash, idempotencyKey: 'a'.repeat(48) })),
+        { key: pendingKey, planHash: dahleHash });
+        await open.click();
+        await dialog.getByRole('button', { name: 'Retry same layout request' }).waitFor();
+        assert.equal(await dieMarks.isChecked(), false);
+        assert.equal(await dieMarks.isDisabled(), true);
+        assert.deepEqual(previewRequests, []);
+        await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+        await page.evaluate(key => localStorage.removeItem(key), pendingKey);
+      }
       await open.click();
       if (tracked) {
         await paper.waitFor();
@@ -149,10 +162,16 @@ try {
         assert.deepEqual(createRequests, []);
         assert.deepEqual(queueRequests, []);
         blockArt = false;
+        const defaultPreview = page.waitForRequest(request => request.url().endsWith('/alternate-layout/preview')
+          && request.postDataJSON()?.printPreset === 'dahle-letter-punch' && request.postDataJSON()?.dahleCutGuides === true);
         await paper.selectOption('dahle-letter-punch');
+        await defaultPreview;
         await dialog.getByText(/Cut 215\.9 × 91 mm strips on the Dahle/).waitFor();
-        assert.equal(await dieMarks.isChecked(), false);
+        assert.equal(await dieMarks.isChecked(), true);
+        assert.equal(await generate.isDisabled(), true);
+        await dialog.getByText(/Checking the original artwork and layout/).waitFor();
         assert.equal(await dialog.getByRole('checkbox', { name: /Cameo/ }).count(), 0);
+        await dieMarks.uncheck();
         await generate.waitFor();
         await counts.first().waitFor();
         assert.deepEqual(await counts.allTextContents(), ['15', '2', '1']);
@@ -225,7 +244,7 @@ try {
       await current.getByText('Fronts are printed. Backs are saved for later.', { exact: true }).waitFor();
       console.log(tracked
         ? 'Tracked batch retained its paired art and parked backs. Only the explicit fake Send to Mac action queued the new batch.'
-        : 'Mobile standalone review showed the failed back face, Dahle sheet counts, and exact paired printings. The Surge foil preview replaced the plain hash, and reload retried the same PDF-only request.');
+        : 'Mobile standalone review kept legacy pending Dahle guides off and started fresh Dahle previews with guides on. Toggling updated the review, and reload retried the exact marked Surge foil request.');
     } finally { markedPreview.resolve(); await page.close(); }
   }
 } finally {

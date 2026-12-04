@@ -142,10 +142,21 @@ try {
       await reviewList.click();
       await marks.waitFor();
       await review.getByText(`63 × 88 mm finished cards · 1.5 mm bleed per edge · ${stripSize} row strips.`, { exact: false }).waitFor();
-      assert.equal(await marks.isChecked(), false);
+      assert.equal(await marks.isChecked(), true);
       assert.equal(await foil.inputValue(), '');
       assert.equal(planRequests.at(-1).foilProfile, undefined);
       assert.equal(await review.getByRole('checkbox', { name: /Cameo registration/ }).count(), 0);
+      assert.equal(planRequests.at(-1).dahleCutGuides, true);
+      await marks.uncheck();
+      await reviewUpdated.waitFor();
+      if (tracked) await reviewUpdated.click();
+      else {
+        await page.waitForFunction(() => JSON.parse(localStorage.getItem('clc-print-list-draft:41'))?.dahleCutGuides === false);
+        await page.reload();
+        await reviewList.click();
+      }
+      await generate.waitFor();
+      assert.equal(await marks.isChecked(), false);
       assert.equal(planRequests.at(-1).dahleCutGuides, undefined);
       await marks.check();
       await reviewUpdated.waitFor();
@@ -235,14 +246,8 @@ try {
         const toggle = proof.getByRole('checkbox', { name: 'Include strip cut lines and R3 corner guides on the proof' });
         const confirm = proof.getByRole('checkbox', { name: 'I printed and checked this exact recipe' });
         const download = proof.getByRole('button', { name: 'Download one-sheet proof PDF' });
-        await proof.getByText(/Dahle row ticks · 63 × 88 mm trim · 1\.5 mm bleed per edge/).waitFor();
-        await proof.getByText(`Cut ${stripSize} strips on the Dahle using the row ticks.`, { exact: true }).waitFor();
-        assert.equal(await toggle.isChecked(), false);
-        const downloadingPlain = page.waitForEvent('download');
-        await download.click();
-        assert.match((await downloadingPlain).suggestedFilename(), /-no-marks-/);
-        await confirm.check();
-        await toggle.check();
+        await toggle.waitFor();
+        assert.equal(await toggle.isChecked(), true);
         await proof.getByText('Loading proof recipe…').waitFor();
         assert.equal(await confirm.count(), 0);
         markedProof.resolve();
@@ -258,10 +263,18 @@ try {
         assert.match((await downloadingMarked).suggestedFilename(), /-dahle-cut-guides-/);
         await confirm.check();
         await toggle.uncheck();
-        await proof.getByText(/Dahle row ticks · 63/).waitFor();
+        await proof.getByText(/Dahle row ticks · 63 × 88 mm trim · 1\.5 mm bleed per edge/).waitFor();
+        await proof.getByText(`Cut ${stripSize} strips on the Dahle using the row ticks.`, { exact: true }).waitFor();
+        assert.equal(await confirm.isChecked(), false);
+        const downloadingPlain = page.waitForEvent('download');
+        await download.click();
+        assert.match((await downloadingPlain).suggestedFilename(), /-no-marks-/);
+        await confirm.check();
+        await toggle.check();
+        await proof.getByText(/Dahle strip cut lines and R3 corner guides/).waitFor();
         assert.equal(await confirm.isChecked(), true);
-        assert.deepEqual(proofs, [null, 'on', null]);
-        assert.deepEqual(proofDownloads, [null, 'on']);
+        assert.deepEqual(proofs, ['on', null, 'on']);
+        assert.deepEqual(proofDownloads, ['on', null]);
         await page.getByText('One-sheet paper proof', { exact: true }).click();
         console.log('Chrome kept marked and plain Dahle proof keys, filenames, download queries, and proof checks separate.');
       }

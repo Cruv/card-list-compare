@@ -19,7 +19,7 @@ async function relatedChoices(source, signal) {
   return { choices: await relatedPrintTokens(cards, { signal }), hasMore: false };
 }
 
-export default function PrintTokenPicker({ source, onAdd, onClose }) {
+export default function PrintTokenPicker({ source, tokensOnly = false, initialSelections = [], initialDoubleSided = true, onAdd, onClose }) {
   const panel = useRef(null);
   const heading = useId();
   useModalLayer(onClose, { containerRef: panel });
@@ -27,12 +27,15 @@ export default function PrintTokenPicker({ source, onAdd, onClose }) {
   const [allPrintings, setAllPrintings] = useState(false);
   const [request, setRequest] = useState(source ? { related: true } : null);
   const [response, setResponse] = useState(null);
-  const [chosen, setChosen] = useState(new Map());
+  const [chosen, setChosen] = useState(() => new Map(initialSelections.map(selection => [selection.token.id, selection])));
+  const [doubleSided, setDoubleSided] = useState(initialDoubleSided);
   const [applyError, setApplyError] = useState('');
   const result = response?.request === request ? response : null;
+  const shown = result?.choices || [];
   const selections = [...chosen.values()];
-  const total = selections.reduce((sum, item) => sum + item.quantity, 0);
+  const total = selections.reduce((sum, item) => sum + (item.quantity ?? 0), 0);
   const invalid = total > 250 || selections.some(item => !Number.isInteger(item.quantity) || item.quantity < 1);
+  const action = tokensOnly ? 'Review' : 'Add';
 
   useEffect(() => {
     if (!request) return;
@@ -48,14 +51,21 @@ export default function PrintTokenPicker({ source, onAdd, onClose }) {
     return () => { active = false; clearTimeout(timer); controller.abort(); };
   }, [request, source]);
 
-  function setQuantity(token, quantity) {
+  function selectTokens(tokens, selected) {
     setApplyError('');
     setChosen(previous => {
       const next = new Map(previous);
-      if (Number.isFinite(quantity) && quantity !== 0) next.set(token.id, { token, quantity });
-      else next.delete(token.id);
+      for (const token of tokens) {
+        if (!selected) next.delete(token.id);
+        else if (!next.has(token.id)) next.set(token.id, { token, quantity: 1 });
+      }
       return next;
     });
+  }
+
+  function setQuantity(token, quantity) {
+    setApplyError('');
+    setChosen(previous => new Map(previous).set(token.id, { token, quantity: Number.isFinite(quantity) ? quantity : null }));
   }
 
   function search(event) {
@@ -64,13 +74,13 @@ export default function PrintTokenPicker({ source, onAdd, onClose }) {
   }
 
   function apply() {
-    try { onAdd(selections); }
+    try { onAdd(selections, { doubleSided }); }
     catch (error) { setApplyError(error.message); }
   }
 
   return createPortal(<div className="print-art-picker-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="print-art-picker print-token-picker" role="dialog" aria-modal="true" aria-labelledby={heading} tabIndex={-1} ref={panel}>
-      <header><div><h2 id={heading}>Add tokens</h2><p>Set a copy count for each token printing you want.</p></div>
+      <header><div><h2 id={heading}>{tokensOnly ? 'Print tokens only' : 'Add tokens'}</h2><p>Each selected printing starts at one copy.</p></div>
         <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>Cancel</button></header>
       <form className="print-token-search" onSubmit={search}>
         <label className="print-list-name">Search tokens<input type="search" value={query} maxLength={200} placeholder="Treasure, Soldier, Clue…" onChange={event => setQuery(event.target.value)} /></label>
@@ -89,19 +99,26 @@ export default function PrintTokenPicker({ source, onAdd, onClose }) {
         {request && !result && <p role="status">Loading tokens…</p>}
         {result?.error && <div role="alert"><p>{result.error}</p><button className="btn btn-secondary btn-sm" type="button" onClick={() => setRequest({ ...request })}>Retry tokens</button></div>}
         {result?.choices?.length === 0 && <p role="status">{request.related ? 'No related tokens found. Search by token name.' : 'No matching token printings found.'}</p>}
-        <ul>{result?.choices?.map(token => {
+        {shown.length > 0 && <div className="print-token-bulk-actions" role="group" aria-label="Select token results">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={shown.every(token => chosen.has(token.id))} onClick={() => selectTokens(shown, true)}>Select all shown</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={shown.every(token => !chosen.has(token.id))} onClick={() => selectTokens(shown, false)}>Clear shown</button>
+        </div>}
+        <ul>{shown.map(token => {
           const printing = `${token.setCode.toUpperCase()} #${token.collectorNumber}`;
           const stats = token.power !== '' && token.toughness !== '' ? `${token.power}/${token.toughness}` : '';
-          return <li key={token.id}>
+          const selection = chosen.get(token.id);
+          return <li key={token.id} className={selection ? 'print-token-choice-selected' : undefined}>
+            <label className="print-panel-check print-token-choice"><input type="checkbox" checked={Boolean(selection)} aria-label={`Select ${token.name} (${printing})`}
+              onChange={event => selectTokens([token], event.target.checked)} />Select</label>
             <div className="print-art-picker-faces">{token.faces.map(face => <figure key={face.face}><img loading="lazy" src={face.url} alt={`${face.name} · ${face.face} artwork`} /></figure>)}</div>
             <strong>{token.name}</strong>
             <p>{[token.colors.map(color => COLOR_NAMES[color] || color).join(' / ') || 'Colorless', stats, token.typeLine].filter(Boolean).join(' · ')}</p>
             {token.oracleText && <p>{token.oracleText}</p>}
             <p>{token.setName} · {printing}</p>
             {token.creators.length > 0 && <p>From {token.creators.join(', ')}</p>}
-            <label className="print-list-name">Copies<input type="number" min="0" max="250" step="1" inputMode="numeric"
-              aria-label={`Copies of ${token.name} (${printing})`} value={chosen.get(token.id)?.quantity ?? ''} placeholder="0"
-              onChange={event => setQuantity(token, event.target.valueAsNumber)} /></label>
+            {selection && <label className="print-list-name">Copies<input type="number" min="1" max="250" step="1" inputMode="numeric"
+              aria-label={`Copies of ${token.name} (${printing})`} value={selection.quantity ?? ''}
+              onChange={event => setQuantity(token, event.target.valueAsNumber)} /></label>}
           </li>;
         })}</ul>
         {result?.choices && (request.page > 1 || result.hasMore) && <nav aria-label="Token result pages">
@@ -112,11 +129,12 @@ export default function PrintTokenPicker({ source, onAdd, onClose }) {
       </div>
       <footer>
         {selections.length > 0 && <details className="print-token-selected"><summary>Selected printings ({selections.length})</summary>
-          <ul>{selections.map(({ token, quantity }) => <li key={token.id}>{quantity}× {token.name} ({token.setCode.toUpperCase()} #{token.collectorNumber}) <button type="button" className="print-text-button" onClick={() => setQuantity(token, 0)} aria-label={`Remove ${token.name} (${token.setCode.toUpperCase()} #${token.collectorNumber})`}>Remove</button></li>)}</ul>
+          <ul>{selections.map(({ token, quantity }) => <li key={token.id}>{quantity}{quantity != null && '× '} {token.name} ({token.setCode.toUpperCase()} #{token.collectorNumber}) <button type="button" className="print-text-button" onClick={() => selectTokens([token], false)} aria-label={`Remove ${token.name} (${token.setCode.toUpperCase()} #${token.collectorNumber})`}>Remove</button></li>)}</ul>
         </details>}
+        <label className="print-panel-check"><input type="checkbox" checked={doubleSided} onChange={event => { setDoubleSided(event.target.checked); setApplyError(''); }} />Print tokens double-sided</label>
         {invalid && <p role="alert">Choose positive whole quantities, up to 250 copies per batch.</p>}
         {applyError && <p role="alert">{applyError}</p>}
-        <button type="button" className="btn btn-primary" disabled={invalid || !total} onClick={apply}>{total > 0 ? `Add ${total} ${total === 1 ? 'token' : 'tokens'}` : 'Add selected tokens'}</button>
+        <button type="button" className="btn btn-primary" disabled={invalid || !total} onClick={apply}>{!invalid && total > 0 ? `${action} ${total} ${total === 1 ? 'token' : 'tokens'}` : `${action} selected tokens`}</button>
       </footer>
     </section>
   </div>, document.body);

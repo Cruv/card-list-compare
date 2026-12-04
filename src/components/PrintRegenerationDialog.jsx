@@ -35,7 +35,7 @@ export default function PrintRegenerationDialog({ job, deckId, availablePaper, a
   const sourcePaper = printPaperChoice(job);
   const [choice, setChoice] = useState(() => pending ? printPaperChoice(pending) : availablePaper.find(paper => paper !== sourcePaper) ?? availablePaper[0]);
   const [marks, setMarks] = useState(pending?.registrationMarks ?? (job.registrationMarks !== false));
-  const [dahleCutGuides, setDahleCutGuides] = useState(pending?.dahleCutGuides === true);
+  const [dahleCutGuides, setDahleCutGuides] = useState(true);
   const [foilProfile, setFoilProfile] = useState(() => pending ? pending.foilProfile
     : availableFoilProfiles.includes(job.foilProfile) ? job.foilProfile : undefined);
   const [attempt, setAttempt] = useState(0);

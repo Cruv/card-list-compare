@@ -130,10 +130,11 @@ export function printCreationRequestKey() {
 export function loadPrintCreationIntent(storage, key) {
   try {
     const request = JSON.parse(storage.getItem(key));
-    if (!request || !['full', 'changes', 'adhoc'].includes(request.mode)
+    if (!request || !['full', 'changes', 'adhoc', 'tokens'].includes(request.mode)
       || !['scryfall', 'saved-mpc'].includes(request.artSource)
       || (request.mode !== 'adhoc' && (!Number.isSafeInteger(request.targetSnapshotId) || request.targetSnapshotId < 1))
       || (request.mode === 'changes' && (!Number.isSafeInteger(request.baselineSnapshotId) || request.baselineSnapshotId < 1))
+      || (request.mode === 'tokens' && (request.artSource !== 'scryfall' || typeof request.additionalCardText !== 'string' || !request.additionalCardText.trim()))
       || (request.mode === 'adhoc' && (request.artSource !== 'scryfall'
         || typeof request.listName !== 'string' || request.listName.length > 120
         || typeof request.cardText !== 'string' || !request.cardText.trim() || request.cardText.length > 100000))
@@ -160,7 +161,8 @@ function validSelectionOptions(value) {
       && value.excludedCards.every(key => typeof key === 'string' && key.length > 0 && key.length <= 1000)))
     && (value.printingOverrides === undefined || (Array.isArray(value.printingOverrides) && value.printingOverrides.length <= 250
       && value.printingOverrides.every(item => item && typeof item.selectionKey === 'string' && item.selectionKey.length > 0 && item.selectionKey.length <= 1000
-        && typeof item.scryfallId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(item.scryfallId))));
+        && typeof item.scryfallId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(item.scryfallId)
+        && (item.tokenSides === undefined || item.tokenSides === 'both' || item.tokenSides === 'front'))));
 }
 
 function validComparison(value) {
@@ -183,6 +185,7 @@ export function loadStandalonePrintDraft(storage, key) {
       excludedCards: value.excludedCards ?? [], removedCards,
       ...(value.registrationMarks === undefined ? {} : { registrationMarks: value.registrationMarks }),
       ...dahleGuideFields(value),
+      ...(value.dahleCutGuides === false ? { dahleCutGuides: false } : {}),
       ...(value.foilProfile === undefined ? {} : { foilProfile: value.foilProfile }),
       ...(value.paperSize ? { paperSize: value.paperSize } : {}),
       ...(value.printPreset ? { printPreset: value.printPreset } : {}),

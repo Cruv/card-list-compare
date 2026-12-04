@@ -82,6 +82,7 @@ export function stagePrintJob(userId, jobId) {
   if (!job) fail('Print job not found.', 404);
   if (job.source_job_id) fail('An alternate layout uses the source batch for usable-copy confirmation.', 409);
   const manifest = ownedPrintManifest(userId, job.tracked_deck_id, jobId);
+  if (manifest.plan?.mode === 'tokens') fail('Token-only batches do not use proxy inventory confirmation.', 409);
   if (manifest.jobId !== jobId || manifest.requesterId !== userId || !Array.isArray(manifest.copies)
     || !manifest.copies.length || manifest.copies.length > MAX_PRINT_COPIES
     || manifest.copies.length !== manifest.plan?.totalCopies) fail('Print manifest copies do not match this owned print job.');
