@@ -16,7 +16,7 @@ Administration for administrators. Dark and light themes use the same organizati
 | Decks | Browse tracked decks or add untracked decks, a pasted list or a deck link. Each deck has Cards, Changes, Print and Settings. |
 | Cards | Browse exact artwork, lists and deck insights; advanced exports stay in Export menus. |
 | Changes | Compare saved versions, check source status and review provider updates or ManaSync proposals that need a decision. |
-| Print → New print list | Prepare an ad-hoc or comparison list. Prepare holds selection/artwork review; Batches holds that account's standalone batch history. |
+| Print → Print a card list | Prepare an ad-hoc or comparison list. Prepare holds selection/artwork review; Batches holds that account's standalone batch history. |
 | Deck → Print | Prepare snapshot/delta jobs and inspect that deck's batches. |
 | Print → Printer | Follow all batch statuses (all users for admins), check the Mac, select saved backs, handle paper reloads, cancel jobs and manage printer alerts/settings. |
 | Connections | Connect ManaSync ownership to CLC; optionally authorize CLC decks in ManaSync separately. |
@@ -96,7 +96,7 @@ latest upstream main and keeps a validated installation, dependencies and wheel 
 `./data/silhouette-card-maker/`. If an update fails, it retains its last compatible version.
 Without a usable cache on an offline first boot, the web app remains available and PDF
 generation stays unavailable. Set `PRINT_ENABLED=false` to disable runtime preparation.
-Allow at least 2 GiB of memory for 600 PPI sheet generation. Open **Print → New print list** for an ad-hoc batch or use the Print tab in a tracked deck; see [operations](docs/OPERATIONS.md#silhouette-runtime).
+Allow at least 2 GiB of memory for 600 PPI sheet generation. Open **Print → Print a card list** for an ad-hoc batch or use the Print tab in a tracked deck; see [operations](docs/OPERATIONS.md#silhouette-runtime).
 
 ### docker cli
 
@@ -220,7 +220,7 @@ The server rewrites the database atomically (temporary file, fsync, rename), so 
 - **Whole deck or changes** — choose exact snapshots, default to the paper baseline, include sideboards optionally, and review physical copy counts. Replacing changed printings starts off; excluding basic lands starts on.
 - **Silhouette Card Maker v6** — actual upstream generation at 600 PPI, Letter, standard cards, 1 mm crop, three registration marks and seven cards per sheet.
 - **Print from a comparison** — choose **Print cards** in comparison results, a deck’s Changes view or version history. Review new copies or the full After list using the exact compared versions, even if the input fields have since changed. Sign-in preserves the selection; an existing print draft is kept until you choose to replace it.
-- **Standalone print lists** — open **Print → New print list**, name a batch, then paste cards, upload a list or import a supported URL. Prepare separates choosing cards from reviewing artwork; Batches keeps job history and recovery available. Your draft stays in this browser; prepared batches and PDFs stay in your account history. No tracked deck or snapshot is created.
+- **Standalone print lists** — open **Print → Print a card list**, name a batch, then paste cards, upload a list or import a supported URL. Prepare separates choosing cards from reviewing artwork; Batches keeps job history and recovery available. Your draft stays in this browser; prepared batches and PDFs stay in your account history. No tracked deck or snapshot is created.
 - **Edit a print order** — remove cards you have on hand, restore them, or add extra cards and quantities. Review the updated artwork and sheet counts before generating.
 - **Artwork review and picker** — use **Pick art** on as many cards as needed, then choose **Review updated list** once. For cards in the current version of a tracked deck, **Also save to this deck** includes the choice in one new deck version. Clear the checkbox for a batch-only choice. **Save art for home PDFs** in the MPC overlay supplies custom artwork for tracked decks.
 - **Safe saved-art updates** — tracked-deck MPC choices use a server revision. If another tab or device saves first, CLC keeps your unsaved draft and asks you to review the conflict before replacing anything. You can use the saved choices or explicitly replace them with yours. Already-generated jobs keep their frozen artwork.
@@ -382,7 +382,7 @@ feature stays retired; existing legacy rows remain in backups with no automatic 
 - **Image progress** &mdash; counts image files consistently, including repeated copies and both DFC faces; cached images count toward the same total
 - **DFC image retrieval** &mdash; paired Scryfall front/back files share a copy number; household PDFs preserve the corresponding page/slot pairing
 
-These exports prepare assets for the next printing step. Scryfall ZIPs created before completeness checks must be regenerated. MPC ZIPs still contain unique selected images rather than one image per physical copy and may be partial when an image source fails; MPC XML/ZIP exports still need an explicit copy-and-face adapter. For household printing, use **Print → New print list** or a deck’s Print tab: both generate validated Silhouette PDFs and expose the native Mac station queue. Local Epson driver/color settings still require a physical proof. See [Home printing workflow](docs/PRINT_WORKFLOW.md).
+These exports prepare assets for the next printing step. Scryfall ZIPs created before completeness checks must be regenerated. MPC ZIPs still contain unique selected images rather than one image per physical copy and may be partial when an image source fails; MPC XML/ZIP exports still need an explicit copy-and-face adapter. For household printing, use **Print → Print a card list** or a deck’s Print tab: both generate validated Silhouette PDFs and expose the native Mac station queue. Local Epson driver/color settings still require a physical proof. See [Home printing workflow](docs/PRINT_WORKFLOW.md).
 
 ### Card Display
 

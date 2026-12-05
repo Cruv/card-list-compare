@@ -2,8 +2,61 @@ import { appendCsvCards, parse } from './parser.js';
 import { printCardKey } from './printSelection.js';
 
 export function printTokenSourceCards(text, includeSideboard) {
-  const { mainboard, sideboard } = parse(text);
+  return tokenCardsOnBoards(parse(text), includeSideboard);
+}
+
+function tokenCardsOnBoards({ mainboard, sideboard }, includeSideboard) {
   return [...mainboard.values(), ...(includeSideboard ? sideboard.values() : [])];
+}
+
+function quantitiesByPrinting(cards) {
+  const quantities = new Map();
+  for (const card of cards) {
+    const key = printCardKey(card);
+    quantities.set(key, (quantities.get(key) ?? 0) + card.quantity);
+  }
+  return quantities;
+}
+
+/** Describe a manual edit once for the active list and any saved source-import undo. */
+export function extraCardEdit(oldText, newText, includeSideboard) {
+  const before = parse(oldText), after = parse(newText);
+  const oldCopies = quantitiesByPrinting(tokenCardsOnBoards(before, true));
+  const newCopies = quantitiesByPrinting(tokenCardsOnBoards(after, true));
+  const oldIncluded = includeSideboard ? oldCopies : quantitiesByPrinting(before.mainboard.values());
+  const newIncluded = includeSideboard ? newCopies : quantitiesByPrinting(after.mainboard.values());
+  return {
+    addsCopies: [...newCopies].some(([key, count]) => count > (oldCopies.get(key) || 0)),
+    oldCopies, newCopies, oldIncluded, newIncluded,
+  };
+}
+
+/** Drop selections from deleted extras while keeping each surviving source copy's faces. */
+export function reconcileExtraCardSelections(sourceText, edit, selections) {
+  const sourceKeys = new Set(printTokenSourceCards(sourceText, true).map(printCardKey));
+  const keep = key => !edit.oldCopies.has(key) || edit.newCopies.has(key) || sourceKeys.has(key);
+  const printingOverrides = selections.printingOverrides.filter(item => keep(item.selectionKey)).map(item => {
+    let removed = (edit.oldIncluded.get(item.selectionKey) || 0) - (edit.newIncluded.get(item.selectionKey) || 0);
+    if (removed <= 0 || (!item.tokenBacks && !item.frontOnlyQuantity)) return item;
+    // Match splitTokenBackCopies in the print planner: extras take the sorted
+    // paired backs first, then front-only copies, then the ordinary fallback.
+    const { tokenBacks, frontOnlyQuantity, ...remaining } = item;
+    const backs = [];
+    for (const back of [...(tokenBacks || [])].sort((a, b) => a.selectionKey.localeCompare(b.selectionKey))) {
+      const take = Math.min(removed, back.quantity);
+      removed -= take;
+      if (take < back.quantity) backs.push({ ...back, quantity: back.quantity - take });
+    }
+    if (backs.length) remaining.tokenBacks = backs;
+    if (frontOnlyQuantity > removed) remaining.frontOnlyQuantity = frontOnlyQuantity - removed;
+    return remaining;
+  });
+  return {
+    printingOverrides,
+    pendingArt: selections.pendingArt.filter(item => keep(item.selectionKey)),
+    excludedCards: selections.excludedCards.filter(keep),
+    removedCards: selections.removedCards.filter(item => keep(item.key)),
+  };
 }
 
 export function reviewedTokenSidesMatch(requested, reviewed = []) {
@@ -24,11 +77,7 @@ export function addPrintTokens(text, choices, overrides, pendingArt = [], { doub
   const copies = pairs ? pairs.map(({ front, back, quantity, nativeBack }) => ({ token: front, back, quantity, nativeBack })) : choices;
   const fallbacks = new Map();
   if (pairs && overrides.length) {
-    const quantities = new Map();
-    for (const row of [...printTokenSourceCards(text, true), ...printTokenSourceCards(otherText, true)]) {
-      const key = printCardKey(row);
-      quantities.set(key, (quantities.get(key) ?? 0) + row.quantity);
-    }
+    const quantities = quantitiesByPrinting([...printTokenSourceCards(text, true), ...printTokenSourceCards(otherText, true)]);
     for (const item of overrides) {
       const paired = item.tokenBacks?.reduce((total, back) => total + back.quantity, 0) ?? 0;
       if (item.tokenSides && (quantities.get(item.selectionKey) ?? 0) > paired) fallbacks.set(item.selectionKey, item.tokenSides);

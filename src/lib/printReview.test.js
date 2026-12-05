@@ -416,6 +416,16 @@ describe('standalone print drafts', () => {
     expect(JSON.parse(data.get('draft'))).toEqual(next);
     expect(JSON.parse(data.get('recovery'))).toEqual(draft);
   });
+  it('rolls back clearing the previous draft if the current draft cannot be cleared', () => {
+    const data = new Map([['draft', 'source'], ['recovery', 'backup'], ['request', 'pending']]);
+    const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value),
+      removeItem(key) { if (key === 'draft') throw new Error('Storage unavailable'); data.delete(key); } };
+    expect(() => saveStandaloneDraftReplacement(storage, 'draft', 'recovery', null, null)).toThrow('Storage unavailable');
+    expect([...data].sort()).toEqual([['draft', 'source'], ['recovery', 'backup'], ['request', 'pending']]);
+    storage.removeItem = key => data.delete(key);
+    saveStandaloneDraftReplacement(storage, 'draft', 'recovery', null, null);
+    expect([...data]).toEqual([['request', 'pending']]);
+  });
 });
 
 it('offers only foil profiles advertised by their supported version', () => {

@@ -180,7 +180,7 @@ export default function PrintBatchList({ station }) {
   const [order, setOrder] = useState('queue');
   const [busy, setBusy] = useState(false);
   return <section className="print-batch-list" aria-labelledby="print-batch-list-title">
-    <div className="batch-list-heading"><div><h2 id="print-batch-list-title">Print batches</h2><p>Decks and independent lists, from saved PDFs to completed print jobs.</p></div><a className="btn btn-secondary" href="#print-list"><Icon name="plus" size={16} />New print list</a></div>
+    <div className="batch-list-heading"><div><h2 id="print-batch-list-title">Print batches</h2><p>Decks and independent lists, from saved PDFs to completed print jobs.</p></div><a className="btn btn-secondary" href="#print-list"><Icon name="cards" size={16} />Print a card list</a></div>
     <div className="batch-list-filters">
       <label>Status<select aria-label="Batch status" value={state} disabled={busy} onChange={event => setState(event.target.value)}><option value="all">All statuses</option>{Object.entries(STATES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label>Order<select aria-label="Batch order" value={order} disabled={busy} onChange={event => setOrder(event.target.value)}><option value="queue">Printer order</option><option value="newest">Newest first</option></select></label>

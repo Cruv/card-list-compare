@@ -2,11 +2,12 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { previewPrintPlan, savePrintArtToDeck, createPrintJob, getPrintJobs, getPrintJob, getPrintJobActivity, getPrintQueue, queuePrintJob, cancelPrintJob, expirePrintArtifacts, downloadPrintArtifact, stagePrintJobConfirmations,
   getStandalonePrintJobs, getStandalonePrintJob, getStandalonePrintJobActivity, previewStandalonePrintJob, createStandalonePrintJob, queueStandalonePrintJob, cancelStandalonePrintJob, expireStandalonePrintArtifacts } from '../lib/api';
 import DeckInput from './DeckInput';
+import ConfirmModal from './ConfirmModal';
 import PrintPaperProof from './PrintPaperProof';
 import PrintStackGuide from './PrintStackGuide';
 import PrintArtPicker from './PrintArtPicker';
 import PrintTokenPicker from './PrintTokenPicker';
-import { addPrintTokens, printTokenSourceCards, reviewedTokenSidesMatch } from '../lib/printTokenSelection';
+import { addPrintTokens, extraCardEdit, printTokenSourceCards, reconcileExtraCardSelections, reviewedTokenSidesMatch } from '../lib/printTokenSelection';
 import { printCardKey } from '../lib/printSelection';
 import PrintBatchSwaps from './PrintBatchSwaps';
 import PrintFoilProfileSelect from './PrintFoilProfileSelect';
@@ -83,7 +84,7 @@ function draftPaperOptions(paper, dahleCutGuides) {
   return paper ? { ...printPaperRequest(paper), ...(isDahlePrintPreset(paper) ? { dahleCutGuides } : {}) } : {};
 }
 
-export default function PrintPanel({ deck, snapshots = [], standalone = false, initialComparison, onComparisonConsumed, initialJobId, onDeckChanged }) {
+export default function PrintPanel({ deck, snapshots = [], standalone = false, initialComparison, onComparisonConsumed, initialJobId, onDeckChanged, onStartNewList }) {
   const { user } = useAuth();
   const deckId = deck?.id;
   const requestStorageKey = `clc-print-job-request:${user.id}:${standalone ? 'adhoc' : deckId}`;
@@ -98,6 +99,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   const [cardText, setCardText] = useState(storedRequest?.cardText ?? autoComparison?.cardText ?? storedDraft?.cardText ?? '');
   const recoveryStorageKey = `clc-print-list-previous-draft:${user.id}`;
   const [previousDraft, setPreviousDraft] = useState(() => standalone ? loadStandalonePrintDraft(localStorage, recoveryStorageKey) : null);
+  const [confirmNewList, setConfirmNewList] = useState(false);
   const [draftError, setDraftError] = useState('');
   const storedTokenRequest = !standalone && storedRequest?.mode === 'tokens' ? storedRequest : null;
   const storedCardRequest = storedTokenRequest ? null : storedRequest;
@@ -122,7 +124,9 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   const setIncludeSideboard = tokensOnly ? setTokenSideboard : setDeckSideboard;
   const [replacePrintings, setReplacePrintings] = useState(storedRequest?.replacePrintings ?? storedDraft?.replacePrintings ?? false);
   const [excludeBasicLands, setExcludeBasicLands] = useState(storedCardRequest ? storedCardRequest.excludeBasicLands ?? false : storedDraft?.excludeBasicLands ?? true);
-  const extraTextOnFocus = useRef(null);
+  const extraEditOnFocus = useRef(null);
+  const sourceImportUndo = useRef(null);
+  const [sourceUndoRevision, setSourceUndoRevision] = useState(0);
   const [additionalCardText, setAdditionalCardText] = useState(storedCardRequest?.additionalCardText ?? storedDraft?.additionalCardText ?? '');
   const [excludedCards, setExcludedCards] = useState(storedCardRequest?.excludedCards ?? storedDraft?.excludedCards ?? []);
   const [removedCards, setRemovedCards] = useState(storedDraft?.removedCards ?? []);
@@ -209,6 +213,10 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   const sourceCopies = useMemo(() => standalone && plan ? printSourceCopies(cardText, plan.includeSideboard) : undefined, [standalone, plan, cardText]);
   const copyCounts = printCopyBreakdown(plan, sourceCopies);
   const incomingComparison = initialComparison && initialComparison.id !== handledComparisonId ? initialComparison : null;
+  const hasListContent = !!(listName || cardText || comparison || additionalCardText || excludedCards.length
+    || removedCards.length || printingOverrides.length || pendingArt.length);
+  const hasDraftToClear = hasListContent || previousDraft || incomingComparison || paperOverride || !registrationMarks
+    || !dahleCutGuides || foilProfile || includeSideboard || replacePrintings || !excludeBasicLands;
   const activeJob = activity.jobs[0];
   const prominentJob = jobs.find(job => job.id === (focusedJobId || activeJob?.id)) || jobs[0];
   const historyJobs = jobs.filter(job => job.id !== prominentJob?.id);
@@ -259,6 +267,24 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     setPrintingOverrides(draft.printingOverrides || []); setPendingArt([]); setSelectedArtCard(null);
     setPlan(null); setEditingSource(true); setActiveView('prepare'); setFocusedJobId(null); setError(''); setNotice('');
     if (comparisonId) { setHandledComparisonId(comparisonId); onComparisonConsumed?.(comparisonId); }
+  }
+
+  function startNewList() {
+    setConfirmNewList(false);
+    if (requestRef.current) return;
+    if (loadPrintCreationIntent(localStorage, requestStorageKey)) {
+      setError('A batch request is pending in this browser. Reload to recover it before starting a new list.');
+      return;
+    }
+    try {
+      saveStandaloneDraftReplacement(localStorage, draftStorageKey, recoveryStorageKey, null, null);
+    } catch {
+      setError('This browser could not clear your saved print list. Please try again.');
+      return;
+    }
+    revisionRef.current += 1;
+    if (initialComparison) onComparisonConsumed?.(initialComparison.id);
+    onStartNewList();
   }
 
   useEffect(() => {
@@ -403,18 +429,27 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   function applySourceImport(text, previousText = cardText) {
     if (requestRef.current) return null;
     replaceSourceText(text);
+    const undo = { text: previousText, selections: { excludedCards, removedCards, printingOverrides, pendingArt } };
+    if (text !== previousText) sourceImportUndo.current = undo;
     return () => {
       if (requestRef.current) return false;
       change(setCardText, previousText);
       setComparison(comparison);
       if (comparison && listName === 'Compared lists') setListName(current => current || listName);
-      setExcludedCards(excludedCards);
-      setRemovedCards(removedCards);
-      setPrintingOverrides(printingOverrides);
-      setPendingArt(pendingArt);
+      setExcludedCards(undo.selections.excludedCards);
+      setRemovedCards(undo.selections.removedCards);
+      setPrintingOverrides(undo.selections.printingOverrides);
+      setPendingArt(undo.selections.pendingArt);
+      sourceImportUndo.current = null;
       setNotice('The previous source list has been restored.');
       return true;
     };
+  }
+
+  function forgetSourceImportUndo() {
+    if (!sourceImportUndo.current) return;
+    sourceImportUndo.current = null;
+    setSourceUndoRevision(revision => revision + 1);
   }
 
   function pickArt(choice, saveToDeck) {
@@ -471,6 +506,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     const seedList = standalone && !comparison && !cardText.trim();
     const otherText = standalone ? seedList ? additionalCardText : cardText : '';
     const updated = addPrintTokens(seedList ? cardText : additionalCardText, choices, printingOverrides, pendingArt, { doubleSided, pairs, otherText });
+    forgetSourceImportUndo();
     change(seedList ? setCardText : setAdditionalCardText, updated.text, true);
     setPrintingOverrides(updated.printingOverrides);
     setTokenPicker(null);
@@ -478,17 +514,46 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     setNotice(`${count} ${count === 1 ? 'token copy' : 'token copies'} added to ${seedList ? 'Cards to print' : 'Extra cards'}.`);
   }
 
-  function finishExtraEdit(text) {
-    const original = extraTextOnFocus.current;
-    extraTextOnFocus.current = null;
-    if (requestRef.current || original == null || original === text) return;
-    const oldExtras = new Set(printTokenSourceCards(original, true).map(printCardKey));
+  function captureExtraEdit() {
+    return {
+      text: additionalCardText, selections: { printingOverrides, pendingArt, excludedCards, removedCards },
+      undoSelections: sourceImportUndo.current?.selections,
+    };
+  }
+
+  function reconcileExtraEdit(before, text) {
+    if (requestRef.current || !before || (before.text === text && !before.erased)) return;
+    if (standalone) {
+      const edit = extraCardEdit(before.text, text, includeSideboard);
+      const kept = reconcileExtraCardSelections(cardText, edit, before.selections);
+      const undo = sourceImportUndo.current;
+      if (edit.addsCopies) forgetSourceImportUndo();
+      else if (undo && before.undoSelections) undo.selections = reconcileExtraCardSelections(undo.text, edit, before.undoSelections);
+      setPrintingOverrides(kept.printingOverrides);
+      setPendingArt(kept.pendingArt);
+      setExcludedCards(kept.excludedCards);
+      setRemovedCards(kept.removedCards);
+      return;
+    }
+    const oldExtras = new Set(printTokenSourceCards(before.text, true).map(printCardKey));
     const retained = new Set([...printTokenSourceCards(text, true).map(printCardKey),
       ...[...(plan?.cards || []), ...(plan?.removedCards || []), ...(plan?.excludedBasicLands || [])]
         .filter(card => card.baseQuantity > 0).map(card => card.selectionKey)]);
     const keep = item => !oldExtras.has(item.selectionKey) || retained.has(item.selectionKey);
     setPrintingOverrides(previous => previous.filter(keep));
     setPendingArt(previous => previous.filter(keep));
+  }
+
+  function editExtraCards(text, inputType) {
+    if (requestRef.current || busy) return;
+    change(setAdditionalCardText, text, true);
+    const before = extraEditOnFocus.current ?? captureExtraEdit();
+    // Persist a keyboard clear immediately, even if the user reloads before
+    // blurring. A native Undo in the same edit can still restore its exact faces.
+    if (!text.trim() || (before.erased && (inputType === 'historyUndo' || before.text === text))) {
+      reconcileExtraEdit(before, text);
+      before.erased = true;
+    }
   }
 
   function removeCard(card) {
@@ -829,9 +894,10 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     <summary>Add extra cards{additionalCardText ? ' · included' : ''}</summary>
     <label className="print-list-name">Extra cards<textarea aria-label="Extra cards to print" value={additionalCardText}
       maxLength={100000} rows={4} placeholder={'1 Lightning Bolt\n2 Sol Ring'} disabled={busy || creationPending}
-      onFocus={event => { extraTextOnFocus.current = event.target.value; }}
-      onChange={event => change(setAdditionalCardText, event.target.value, true)}
-      onBlur={event => finishExtraEdit(event.target.value)} /></label>
+      onFocus={() => { extraEditOnFocus.current = captureExtraEdit(); }}
+      onChange={event => editExtraCards(event.target.value, event.nativeEvent.inputType)}
+      onBlur={event => { reconcileExtraEdit(extraEditOnFocus.current, event.target.value); extraEditOnFocus.current = null; }} /></label>
+    {standalone && additionalCardText && <button type="button" className="btn btn-secondary btn-sm" disabled={busy || creationPending} onClick={() => editExtraCards('')}>Clear extra cards</button>}
     <p className="print-panel-meta">Added only to this batch. Edit these lines to remove extra copies.{artSource === 'saved-mpc' && ' Choose Scryfall art for extras without saved MPC art. Tokens from Add tokens use their selected printing.'}</p>
   </details>;
 
@@ -846,10 +912,15 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   }
 
   return <div className="print-panel">
-    <div className="print-workspace-views" role="group" aria-label="Print workspace views">
-      <button type="button" aria-pressed={activeView === 'prepare'} onClick={openPrepare}>Prepare</button>
-      <button type="button" aria-pressed={activeView === 'batches'} onClick={() => setActiveView('batches')}>Batches{jobs.length ? ` (${jobs.length})` : ''}</button>
+    <div className="print-workspace-toolbar">
+      <div className="print-workspace-views" role="group" aria-label="Print workspace views">
+        <button type="button" aria-pressed={activeView === 'prepare'} onClick={openPrepare}>Prepare</button>
+        <button type="button" aria-pressed={activeView === 'batches'} onClick={() => setActiveView('batches')}>Batches{jobs.length ? ` (${jobs.length})` : ''}</button>
+      </div>
+      {standalone && <button type="button" className="btn btn-secondary btn-sm" disabled={creationPending}
+        onClick={() => hasDraftToClear ? setConfirmNewList(true) : startNewList()}>Start new list</button>}
     </div>
+    {confirmNewList && <ConfirmModal title="Start a new print list?" message="Clear this list, its extra cards and your previous draft from this browser? Saved batches will still be available in Batches." confirmLabel="Start new list" onConfirm={startNewList} onCancel={() => setConfirmNewList(false)} />}
 
     {incomingComparison && <section className="print-panel-confirmation" aria-label="Print compared lists">
       <h3>Print the lists you compared?</h3><p>{creationPending ? 'Resolve the pending batch below first. Your compared lists will wait here.' : 'Your current draft is still here. Use the compared lists and keep this draft available to restore, or continue your current list.'}</p>
@@ -881,7 +952,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
         {comparison && <div className="print-comparison-source"><span className="print-panel-status">From Compare</span><p>Your before and after lists are copied here. Your comparison stays unchanged.</p><label className="print-list-name">What to print<select value={comparison.mode} onChange={event => change(setComparison, { ...comparison, mode: event.target.value })}><option value="changes">Added or increased cards</option><option value="full">Whole after list</option></select></label><details><summary>View before list</summary><textarea aria-label="Before list for printing" value={comparison.beforeText} readOnly rows={5} /></details></div>}
         <label className="print-list-name">List name <span className="print-panel-meta">Optional · helps identify this batch at the printer</span><input type="text" value={listName} maxLength={120} placeholder="For example, Jin Sakai" onChange={event => change(setListName, event.target.value, true)} /></label>
         {!comparison && <p className="print-comparison-scope"><strong>Printing the whole list.</strong> Your basic-land and selection options apply below.</p>}
-        <DeckInput label={comparison ? 'After list' : 'Cards to print'} value={cardText} onChange={replaceSourceText} onApplyImport={applySourceImport} />
+        <DeckInput label={comparison ? 'After list' : 'Cards to print'} value={cardText} onChange={replaceSourceText} onApplyImport={applySourceImport} importUndoRevision={sourceUndoRevision} />
         <p className="print-panel-meta">Paste cards, use a file or import a deck URL. Up to 250 copies. Your draft saves in this browser.</p>
         {cardText.length > 100000 && <p role="alert">This list is too large. Use at most 100,000 characters.</p>}
         {draftError && <p role="status">{draftError}</p>}
@@ -892,7 +963,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
         {!tokensOnly && <label>Artwork<select value={artSource} disabled={busy} onChange={e => change(setArtSource, e.target.value, true)}><option value="scryfall">Scryfall — snapshot printings</option><option value="saved-mpc">Saved MPC artwork</option></select></label>}
       </div>}
       {options}
-      {!tokensOnly && additionalCardText && extraCardsEditor}
+      {!tokensOnly && (standalone || additionalCardText) && extraCardsEditor}
       <button className={`btn ${tokensOnly ? 'btn-primary' : 'btn-secondary btn-sm'}`} type="button" disabled={busy || creationPending || (tokensOnly && !targetId)} onClick={openTokens}>{tokensOnly ? 'Choose tokens' : 'Add tokens'}</button>
       {!tokensOnly && artSource === 'saved-mpc' && <p className="print-panel-meta">Every face needs saved MPC art. Missing choices stop the batch.</p>}
       <div className="print-panel-actions">{(!tokensOnly || tokenDraft.text) && <button className={`btn ${tokensOnly ? 'btn-secondary' : 'btn-primary'}`} type="submit" disabled={busy || foilProfileUnavailable || (standalone ? !cardText.trim() || cardText.length > 100000 : !snapshots.length) || (mode === 'changes' && !baseline)}>{busy ? 'Checking artwork…' : 'Review print list'}</button>}{plan && <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => setEditingSource(false)}>Back to review</button>}</div>
@@ -970,7 +1041,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     </div>
     <section className="print-batches-view" hidden={activeView !== 'batches'} aria-label={standalone ? 'Print-list batches' : 'This deck’s batches'}>
       <p className="print-panel-meta"><a href="#print-station">View all batches at the Printer</a></p>
-      <div className="print-panel-heading"><div><h3>{standalone ? 'Print-list batches' : 'This deck’s batches'}</h3><p className="print-panel-meta">{standalone ? 'Batches created from card lists here. Deck batches remain in each deck’s Print tab.' : 'PDFs, printer progress and usable-copy confirmations for this deck.'}</p></div><button className="btn btn-secondary btn-sm" type="button" disabled={busy || creationPending} onClick={openPrepare}>{plan ? 'Return to review' : 'Prepare another batch'}</button></div>
+      <div className="print-panel-heading"><div><h3>{standalone ? 'Print-list batches' : 'This deck’s batches'}</h3><p className="print-panel-meta">{standalone ? 'Batches created from card lists here. Deck batches remain in each deck’s Print tab.' : 'PDFs, printer progress and usable-copy confirmations for this deck.'}</p></div><button className="btn btn-secondary btn-sm" type="button" disabled={busy || creationPending} onClick={openPrepare}>{plan ? 'Return to review' : standalone && hasListContent ? 'Resume current list' : 'Prepare another batch'}</button></div>
       <button className="btn btn-secondary btn-sm" type="button" onClick={() => setRefreshRevision(value => value + 1)}>Refresh batches</button>
       {historyError && <p role="status">Batch history could not refresh: {historyError}</p>}
       {confirmationError && <p role="status">ManaSync confirmation records could not refresh: {confirmationError}</p>}

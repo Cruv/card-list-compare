@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## Starting a fresh manual print list
+
+- v2.75.1 starts at `f43a0a5`. On that revision, reopening Prepare after creating a batch brought back the last text import and its paired extras. Standalone Prepare and Batches now offer **Start new list**. It clears the current and previous drafts for the signed-in account. A pending creation retains its original retry key.
+- **Add extra cards → Clear extra cards** keeps the source text and removes extra copies and their selections. Navigating back to the list still resumes work in progress. Generated batches and the saved browser paper default remain available.
+- Desktop and mobile Chrome checked clearing after a file import and batch creation, canceling, reloading a former batch link, keeping another account’s draft, and recovering the exact pending batch. Delayed imports could not repopulate a fresh list. Removing extras before using Undo import did not restore their token backs.
+
 ## Epson fronts and numbered backs
 
 - v2.75.0 starts at `2daa081`. For newly generated batches containing backed cards, Batches offers one PDF with all fronts and one with matching backs. The numbered fronts sit at the end of the fronts PDF so the Epson prints them first with Reverse Order on. Reload the dried sheets in pickup order beginning with Back 1/N. The Print graphic shows the two passes and the rear-feeder orientation.

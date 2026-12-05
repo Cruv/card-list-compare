@@ -154,7 +154,7 @@ try {
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => window.scrollY < 100 && document.activeElement.id === 'workspace-main');
       await page.keyboard.press('Tab');
-      assert.ok(await page.getByRole('link', { name: 'New print list', exact: true }).evaluate(el => document.activeElement === el));
+      assert.ok(await page.getByRole('link', { name: 'Print a card list', exact: true }).evaluate(el => document.activeElement === el));
 
       await controls.evaluate(el => el.scrollIntoView({ block: 'center' }));
       const navigation = page.getByRole('navigation', { name: mobile ? 'Mobile navigation' : 'Main navigation', exact: true });

@@ -662,7 +662,7 @@ ledger, artifacts, configuration and current version. Preserve the uncertain job
 Enabled state; never mark it failed/completed or clear its ledger to bypass the guard.
 Verify the original receipts/configuration and unchanged CUPS history after restart.
 
-Open **Print → New print list** for a standalone batch, or a tracked deck's Print tab for snapshot
+Open **Print → Print a card list** for a standalone batch, or a tracked deck's Print tab for snapshot
 plans. Both show artwork review, editable card selections, PDF downloads and job status.
 Standalone jobs store a null tracked-deck ID; startup migrates the old non-null column
 while retaining existing job IDs, requests, manifests and events. Set a

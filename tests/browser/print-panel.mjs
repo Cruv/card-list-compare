@@ -206,7 +206,7 @@ try {
     await watchedFullList;
     assert.equal(historyReads, 1);
 
-    await limitPage.getByRole('button', { name: 'Prepare another batch', exact: true }).click();
+    await limitPage.getByRole('group', { name: 'Print workspace views' }).getByRole('button', { name: 'Prepare', exact: true }).click();
     await limitPage.getByRole('textbox', { name: 'Cards to print' }).fill('3 Lightning Bolt');
     await limitPage.getByRole('button', { name: 'Review print list', exact: true }).click();
     historyUnavailable = true;
