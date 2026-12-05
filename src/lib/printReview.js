@@ -208,11 +208,15 @@ export function loadStandalonePrintDraft(storage, key) {
   } catch { return null; }
 }
 
-/** Save both drafts before consuming a comparison handoff or updating the UI. */
+/** Replace both drafts together. A fresh list removes both stored copies. */
 export function saveStandaloneDraftReplacement(storage, draftKey, recoveryKey, currentDraft, nextDraft) {
   const previousRecovery = storage.getItem(recoveryKey);
-  storage.setItem(recoveryKey, JSON.stringify(currentDraft));
-  try { storage.setItem(draftKey, JSON.stringify(nextDraft)); }
+  if (currentDraft == null) storage.removeItem(recoveryKey);
+  else storage.setItem(recoveryKey, JSON.stringify(currentDraft));
+  try {
+    if (nextDraft == null) storage.removeItem(draftKey);
+    else storage.setItem(draftKey, JSON.stringify(nextDraft));
+  }
   catch (error) {
     try {
       if (previousRecovery === null) storage.removeItem(recoveryKey);

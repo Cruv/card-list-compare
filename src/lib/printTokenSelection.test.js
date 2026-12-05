@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPrintTokens, printTokenSourceCards, reviewedTokenSidesMatch } from './printTokenSelection';
+import { addPrintTokens, extraCardEdit, printTokenSourceCards, reconcileExtraCardSelections, reviewedTokenSidesMatch } from './printTokenSelection';
 import { loadStandalonePrintDraft, loadPrintCreationIntent } from './printReview';
 import { printCardKey } from './printSelection';
 
@@ -10,6 +10,33 @@ const selection = (token, quantity = 1) => ({ token, quantity });
 const override = token => ({ selectionKey: printCardKey(token), scryfallId: token.id });
 
 describe('including token copies in a print list', () => {
+  it('clears extra-only selections while preserving the original printing and native back of an overlapping source token', () => {
+    const native = { ...token, name: 'Thopter // Servo', faces: [{}, {}] };
+    const source = '1 Thopter // Servo (tfin) [25]';
+    const extra = addPrintTokens('', [], [override(native)], [], {
+      otherText: source, pairs: [{ front: native, back: another, quantity: 1 }, { front: other, back: null, quantity: 2 }],
+    });
+    const selected = [native, other].map(override);
+    const removedCards = selected.map(item => ({ key: item.selectionKey, name: 'Selected', quantity: 1 }));
+    expect(reconcileExtraCardSelections(source, extraCardEdit(extra.text, '', false), {
+      printingOverrides: extra.printingOverrides, pendingArt: selected,
+      removedCards, excludedCards: selected.map(item => item.selectionKey),
+    })).toEqual({
+      printingOverrides: [{ ...override(native), tokenSides: 'both' }], pendingArt: [selected[0]],
+      removedCards: [removedCards[0]], excludedCards: [selected[0].selectionKey],
+    });
+  });
+
+  it('removes sorted paired backs before front-only copies when extras and source share a printing', () => {
+    const paired = { ...override(token), tokenSides: 'both', frontOnlyQuantity: 2,
+      tokenBacks: [{ ...override(other), quantity: 1 }, { ...override(another), quantity: 2 }] };
+    const selections = { printingOverrides: [paired], pendingArt: [], excludedCards: [], removedCards: [] };
+    const row = quantity => quantity + ' Treasure (tfin) [25]';
+    const reduce = (before, after) => reconcileExtraCardSelections(row(4), extraCardEdit(row(before), after ? row(after) : '', false), selections).printingOverrides;
+    expect(reduce(3, 1)).toEqual([{ ...paired, tokenBacks: [{ ...override(other), quantity: 1 }] }]);
+    expect(reduce(4, 0)).toEqual([{ ...override(token), tokenSides: 'both', frontOnlyQuantity: 1 }]);
+  });
+
   it('requires the server to review the exact token sides even when it sorts the back choices', () => {
     const a = { ...override(another), quantity: 1 }, b = { ...override(other), quantity: 3 };
     const choice = { ...override(token), tokenSides: 'both', frontOnlyQuantity: 2, tokenBacks: [a, b] };

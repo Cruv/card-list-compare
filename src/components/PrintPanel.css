@@ -8,7 +8,8 @@
 .print-list-header p, .print-panel p { color: var(--text-secondary); line-height: 1.5; }
 .print-panel p { margin: 0 0 var(--space-sm); }
 .print-panel h3, .print-panel h4 { margin: 0 0 var(--space-sm); }
- .print-workspace-views { display: flex; gap: 6px; width: fit-content; padding: 4px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 10px; }
+.print-workspace-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.print-workspace-views { display: flex; gap: 6px; width: fit-content; padding: 4px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 10px; }
 .print-workspace-views button { border: 0; border-radius: 7px; padding: 10px 20px; min-height: 44px; font: inherit; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .print-workspace-views button[aria-pressed="true"] { background: var(--bg-surface); color: var(--text-primary); font-weight: 650; }
 .print-prepare-view, .print-batches-view { display: grid; gap: 20px; min-width: 0; }

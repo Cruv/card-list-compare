@@ -35,7 +35,7 @@ function matchesPaste(paste, draft) {
   return paste && (paste.draft === draft || (paste.before === draft && paste.draft === draft.replace(/\r\n?/g, '\n')));
 }
 
-export default function DeckInput({ label, caption, value, onChange, onApplyImport, user }) {
+export default function DeckInput({ label, caption, value, onChange, onApplyImport, user, importUndoRevision }) {
   const fileRef = useRef(null);
   const textRef = useRef(null);
   const snapshotRequest = useRef(0);
@@ -60,6 +60,7 @@ export default function DeckInput({ label, caption, value, onChange, onApplyImpo
   const [importedList, setImportedList] = useState(null);
   const [review, setReview] = useState(null);
   const [undoImport, setUndoImport] = useState(null);
+  const canUndoImport = undoImport && undoImport.applied === value && undoImport.revision === importUndoRevision;
 
   // Manual save-to-tracked panel state
   const [showSavePanel, setShowSavePanel] = useState(false);
@@ -119,7 +120,7 @@ export default function DeckInput({ label, caption, value, onChange, onApplyImpo
       const restore = onApplyImport ? onApplyImport(text, baseline) : () => onChange(baseline);
       if (!restore) return;
       if (!onApplyImport) onChange(text);
-      if (!review.pasted || text !== baseline) setUndoImport({ applied: text, restore, importedList });
+      if (!review.pasted || text !== baseline) setUndoImport({ applied: text, restore, importedList, revision: importUndoRevision });
       setImportedList(review.site && (review.replacedText === undefined || review.replacedText === value) ? { text, site: review.site } : null);
     }
     latestPaste.current = null;
@@ -128,7 +129,7 @@ export default function DeckInput({ label, caption, value, onChange, onApplyImpo
   }
 
   function restoreBeforeImport() {
-    if (undoImport?.applied !== value || undoImport.restore() === false) return;
+    if (!canUndoImport || undoImport.restore() === false) return;
     setImportedList(undoImport.importedList);
     setUndoImport(null);
     textRef.current?.focus();
@@ -568,7 +569,7 @@ export default function DeckInput({ label, caption, value, onChange, onApplyImpo
       />
       <div className="deck-import-actions">
         <button className="btn btn-secondary btn-sm" type="button" disabled={!value.trim() || loading} onClick={reviewDraft}>Review import</button>
-        {undoImport?.applied === value &&
+        {canUndoImport &&
           <button className="btn btn-secondary btn-sm" type="button" onClick={restoreBeforeImport}>Undo import</button>}
       </div>
       {review?.draft === value && <DeckImportReview key={review.revision} review={review} baseline={review.baseline}

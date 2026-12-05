@@ -27,14 +27,20 @@ the comparison mode are frozen privately with the job; public summaries expose h
 
 ## Standalone print lists
 
-Open **Print → New print list** in the navigation to create an ad-hoc batch. Give it a name, then
+Open **Print → Print a card list** in the navigation to create an ad-hoc batch. Give it a name, then
 paste cards, upload a text/CSV list, or import a supported deck URL. Importing here copies
 the list without tracking the deck. Quantities and exact set/collector metadata use the
 same card-list format as Compare. Paste in the text box and keep editing, or choose
 **Review import** to check how CLC reads the text. Include the sideboard when wanted, review the Scryfall
 front/back artwork, then **Generate PDFs** or **Generate & print**.
 
-The draft is saved per signed-in account in this browser. Prepared batches are kept in
+The browser remembers each signed-in account’s unfinished list. Choose **Start new list** in
+Prepare or Batches to discard the current list and its extras, including a previous draft
+offered for restoration. The new list uses your saved paper default. To keep the imported
+list and remove only its additions, open **Add extra cards** and choose **Clear extra cards**. Recover any pending
+batch creation before starting over.
+
+Prepared batches are kept in
 that account’s print-list batch history, including downloads and the same ManaSync pending-proxy
 confirmation as deck batches. No tracked deck, snapshot or paper marker is created.
 Standalone lists use Scryfall artwork; saved MPC artwork belongs to tracked decks.
@@ -47,7 +53,7 @@ explicit reload confirmation below. Separate batches never share a sheet.
 
 ## Preparing cards and following batches
 
-Open **Print → New print list** for an ad-hoc list or **Deck → Print** for a saved deck.
+Open **Print → Print a card list** for an ad-hoc list or **Deck → Print** for a saved deck.
 Each has **Prepare** and **Batches** views. Prepare contains Choose cards and Review;
 switching to Batches preserves the draft and any uncertain request. Batches is scoped to
 that deck or the account's standalone print lists. **Print → Printer** consolidates all

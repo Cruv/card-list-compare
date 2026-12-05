@@ -16,7 +16,7 @@ const SECONDARY = [
 ];
 const HELP = { route: 'guide', href: '#guide', label: 'Guide', icon: 'guide' };
 const PRINT_NAV = [
-  { route: 'printList', href: '#print-list', label: 'New print list', icon: 'cards' },
+  { route: 'printList', href: '#print-list', label: 'Print a card list', icon: 'cards' },
   { route: 'printStation', href: '#print-station', label: 'Printer', icon: 'station' },
 ];
 const TITLES = { main: 'Compare lists', share: 'Shared comparison', library: 'Decks', libraryDeck: 'Decks', deck: 'Shared deck', printList: 'Print', printStation: 'Print', connections: 'Connections', guide: 'Guide', settings: 'Account settings', admin: 'Administration' };

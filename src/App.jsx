@@ -31,10 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.75.0';
+const APP_VERSION = '2.75.1';
 const WHATS_NEW = [
-  'Print all fronts together and save one matching backs PDF for later',
-  'Reload numbered sheets in order with your Epson Reverse Order preset',
+  'Start a fresh print list from Prepare or Batches',
+  'Clear extra cards and tokens while keeping the source list',
 ];
 
 function getResetToken() {
