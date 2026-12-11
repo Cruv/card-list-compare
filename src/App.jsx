@@ -31,9 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.76.1';
+const APP_VERSION = '2.77.0';
 const WHATS_NEW = [
-  'Print the complete meld result on the back of each component',
+  'Generate a commander reference from EDHREC in Decks → Add decks',
+  'Explore inclusion and lift, and copy DeckCheck lists by card type',
 ];
 
 function getResetToken() {

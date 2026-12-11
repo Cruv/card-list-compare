@@ -9,6 +9,7 @@ import { inspectDeckImport, inspectDeckPaste, parse } from '../lib/parser';
 import { emptyLibraryDraft, loadLibraryImport, saveLibraryDraft, saveLibraryImportRequest, settleLibraryImport } from '../lib/libraryImport';
 import Icon from './Icon';
 import DeckImportReview from './DeckImportReview';
+import EdhrecResearch from './EdhrecResearch';
 import './AddDecksDialog.css';
 
 const TRACKED_SITES = ['archidekt', 'moxfield', 'deckcheck'];
@@ -99,7 +100,7 @@ function ScopedAddDecksDialog({ userId, onClose, onAdded }) {
       if (!receipt.deck?.id) throw new Error('The server did not return the saved deck. Retry to confirm this import.');
       settleLibraryImport(localStorage, userId, request);
       if (!mounted.current) return;
-      setPending(null); setAdded(receipt.deck);
+      setPending(null); setAdded({ ...receipt.deck, request });
       if (request.archidektDeckId) setAddedSourceIds(current => new Set([...current, request.archidektDeckId]));
       setNotice(receipt.tracking?.message || (receipt.linkedExisting ? 'This deck is already saved. Its current cards were preserved.' : 'Deck added to your library.'));
       try { await onAdded?.(); } catch { setNotice('The deck was added. Reopen Decks to refresh the library.'); }
@@ -189,7 +190,9 @@ function ScopedAddDecksDialog({ userId, onClose, onAdded }) {
       {error && <p className="add-decks-error" role="alert">{error}</p>}
       {notice && <div className="add-decks-notice" role="status"><p>{notice}</p>{added && <a className="btn btn-primary" href={`#library/${added.id}`} onClick={onClose}>Open deck</a>}</div>}
       {pending && <section className="add-decks-pending" aria-label="Import awaiting confirmation"><h3>{busy ? 'Adding your deck…' : 'Confirm the saved import'}</h3><p>{pending.name || pending.deckName || pending.sourceUrl}</p><p>This request is saved. Retrying confirms the same deck without making another copy.</p><details><summary>Saved request</summary><pre>{pending.deckText || pending.sourceUrl || pending.deckUrl}</pre></details><button className="btn btn-primary" type="button" disabled={busy} onClick={() => submit(pending)}>{busy ? 'Adding…' : 'Retry saved import'}</button></section>}
-      <nav className="add-decks-tabs" aria-label="Add deck methods">{[['sources', 'Untracked decks'], ['text', 'Paste a list'], ['url', 'Import URL']].map(([tab, label]) => <button key={tab} type="button" aria-current={draft.tab === tab ? 'page' : undefined} disabled={disabled} onClick={() => edit({ tab })}>{label}</button>)}</nav>
+      <nav className="add-decks-tabs" aria-label="Add deck methods">{[['sources', 'Untracked decks'], ['text', 'Paste a list'], ['url', 'Import URL'], ['research', 'EDHREC research']].map(([tab, label]) => <button key={tab} type="button" aria-current={draft.tab === tab ? 'page' : undefined} disabled={disabled} onClick={() => edit({ tab })}>{label}</button>)}</nav>
+      {draft.tab === 'research' && <EdhrecResearch disabled={disabled} lastSaved={added?.request} onSave={(name, deckText) =>
+        submit({ operationId: createOperationId(), name, deckText })} />}
       {draft.tab === 'sources' && <div>
         <div className="add-decks-search"><label><Icon name="search" size={18} /><input type="search" value={sourceSearch} onChange={event => setSourceSearch(event.target.value)} placeholder="Find an untracked deck…" aria-label="Search untracked decks" /></label><button className="btn btn-secondary" type="button" onClick={loadSources} disabled={sourcesLoading || busy}>Reload decks</button></div>
         {sourcesLoading && <p role="status">Loading decks from your Archidekt accounts…</p>}

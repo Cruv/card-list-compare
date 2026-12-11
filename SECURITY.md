@@ -112,6 +112,8 @@ scoped allowance to accept large deck transfers.
 
 - **CSP** on document responses (nginx): `default-src 'self'`, `script-src 'self'` (the Vite
   build has no inline scripts), external images limited to Scryfall + Google Drive (MPC art).
+  Commander research fetches public recommendation and average-deck JSON from the exact
+  `https://json.edhrec.com` origin. It sends the requested commander and cohort filters.
   Image-only `blob:` URLs allow private artwork fetched with the signed-in user’s credentials;
   `object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'self'`. This is the main mitigation
   for the token-in-localStorage exposure. Adding a new external resource host means updating
