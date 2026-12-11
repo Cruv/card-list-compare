@@ -12,7 +12,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, Num
 from PIL import Image, ImageDraw
 
 from printGeneratorWorker import (CROWNED_LANDSCAPE, DAHLE_A4_PUNCH, DAHLE_LETTER_PUNCH, POINTS_PER_MM,
-                                  chunk, compensate_foil, dahle_face, identify_pages, merge, mirror_artwork_edges, proof,
+                                  chunk, compensate_foil, dahle_face, identify_pages, image_copy, merge, mirror_artwork_edges, proof,
                                   repair_scan_fringe, stack, validate_pdf)
 
 
@@ -599,6 +599,45 @@ class DahlePunchTests(unittest.TestCase):
         for paper_size, preset in (("a4", DAHLE_LETTER_PUNCH), ("letter", DAHLE_A4_PUNCH)):
             with self.subTest(paper_size=paper_size), self.assertRaisesRegex(ValueError, "Unsupported paper size"):
                 chunk({"directory": str(self.directory), "paperSize": paper_size, "printPreset": preset})
+
+    def test_prints_the_complete_meld_result_with_centered_proportional_art(self):
+        # Scryfall's Brisela (INR) and Urza (BRO) use different scan proportions.
+        for width, height in [(745, 1040), (1040, 1490)]:
+            with self.subTest(size=(width, height)):
+                path = self.directory / "result.png"
+                artwork = Image.new("RGB", (width, height), "navy")
+                draw = ImageDraw.Draw(artwork)
+                draw.rectangle((0, 0, width - 1, 10), fill="white")
+                draw.rectangle((0, height - 11, width - 1, height - 1), fill="yellow")
+                draw.rectangle((width - 10, 35, width - 1, height - 36), fill="lime")
+                draw.rectangle((7, 95, 17, height - 96), fill="red")
+                artwork.save(path)
+                source = path.read_bytes()
+                digest = hashlib.sha256(source).hexdigest()
+                face, meta, (w_mm, h_mm) = dahle_face(path, "scryfall", 0, meld_result=True)
+                self.assertEqual(meta["sha256"], digest)
+                self.assertAlmostEqual(w_mm, 63, delta=0.1)
+                self.assertAlmostEqual(h_mm, 88, delta=0.1)
+                self.assertEqual(image_copy(path, self.directory / "staged", meld_result=True)["sha256"], digest)
+                with Image.open(self.directory / "staged.png") as staged:
+                    # Model the upstream Silhouette worker's 1 mm crop before scaling.
+                    cut_x, cut_y = math.floor(staged.width / 63), math.floor(staged.height / 88)
+                    upstream_trim = staged.crop((cut_x, cut_y, staged.width - cut_x, staged.height - cut_y))
+                for trimmed in [Image.open(BytesIO(face._data)), upstream_trim]:
+                    left = (trimmed.width - width) // 2
+                    self.assertLessEqual(abs(trimmed.height - height), 2)
+                    self.assertLessEqual(abs(trimmed.width / trimmed.height - 63 / 88), 0.002)
+                    samples = [((trimmed.width // 2, 3), (255, 255, 255)),
+                               ((trimmed.width // 2, trimmed.height - 4), (255, 255, 0)),
+                               ((left + 12, trimmed.height // 2), (255, 0, 0)),
+                               ((trimmed.width - 2, trimmed.height // 2), (0, 255, 0))]
+                    for point, expected in samples:
+                        self.assertLess(max(abs(a-b) for a, b in zip(trimmed.getpixel(point), expected)), 8)
+                self.assertEqual(path.read_bytes(), source)
+                image_copy(path, self.directory / "legacy")  # Frozen half-backs keep the previous framing.
+                self.assertEqual((self.directory / "legacy.png").read_bytes(), source)
+        with self.assertRaisesRegex(ValueError, "no recognized"):
+            dahle_face(path, "scryfall", 0)
 
     def test_uses_mpc_source_bleed_independently_of_the_output_clip(self):
         path = self.directory / "mpc.png"

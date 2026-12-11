@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { once } from 'node:events';
 import express from 'express';
 import { printCardKey } from '../../src/lib/printSelection.js';
+import { scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
 import { fixtureStackDownloads } from '../../tests/fixtures/printStackDownloads.js';
 import { supportsStackDownloads } from '../lib/printPaper.js';
 
@@ -311,14 +312,14 @@ describe('saving print artwork to the current deck', () => {
     expect((await preview()).cards).toEqual(expect.arrayContaining([expect.objectContaining({ setCode: 'plst', collectorNumber: 'M10-146', quantity: 2 })]));
   });
 
-  it('saves a verified meld printing and rejects one without its exact physical back', async () => {
+  it('saves a verified meld printing and rejects one without its linked full result', async () => {
     const name = 'Gisela, the Broken Blade', resultName = 'Brisela, Voice of Nightmares';
-    const id = '130c9fd0-22e2-434a-afc9-0890ce7b368c', printing = '04506bad-3856-4184-8dda-941ded60f41a';
+    const id = '7e926e19-553c-470a-afde-358541af5caa', printing = '04506bad-3856-4184-8dda-941ded60f41a';
     db.run('UPDATE deck_snapshots SET deck_text = ? WHERE id = 1', [`1 ${name} (EMN) [28] *F*`]);
     const body = { ...reviewed(), selectionKey: printCardKey({ name, setCode: 'emn', collectorNumber: '28' }), scryfallId: printing };
     const selected = cards => lookup(cards, { setCode: 'inr', collectorNumber: '24' }).map(card => ({
       ...card, oracleId: 'gisela-oracle', layout: 'meld', isDFC: true, faceNames: [name, resultName],
-      imageUrls: { back: `https://backs.scryfall.io/png/1/3/${id}.png` }, meldBack: { id, resultName },
+      imageUrls: { back: scryfallMeldResultUrl(id) }, meldBack: { id, resultName, sourceFace: 'meld_result' },
     }));
     services.fetchCardImageUrls.mockImplementationOnce(async cards => selected(cards).map(card => ({ ...card, meldBack: null })));
     expect((await submit(body)).status).toBe(422);

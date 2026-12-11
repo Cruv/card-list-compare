@@ -24,6 +24,7 @@ const gisela = 'Gisela, the Broken Blade', bruna = 'Bruna, the Fading Light', br
 const fronts = ['04506bad-3856-4184-8dda-941ded60f41a', '6fccdb60-5fce-4a6e-a709-b986f9a4b653'];
 const backs = ['130c9fd0-22e2-434a-afc9-0890ce7b368c', '5353eb15-86a9-42fb-87e6-10d0b2fda365'];
 const result = '7e926e19-553c-470a-afde-358541af5caa';
+const resultThumbnail = `https://cards.scryfall.io/normal/front/7/e/${result}.jpg`;
 const parts = [{ id: fronts[0], name: gisela, component: 'meld_part' }, { id: fronts[1], name: bruna, component: 'meld_part' },
   { id: result, name: brisela, component: 'meld_result' }];
 const cards = [gisela, bruna].map((name, i) => ({
@@ -48,7 +49,8 @@ try {
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
     if (['cards.scryfall.io', 'backs.scryfall.io'].includes(url.hostname)) {
-      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="63" height="88"><rect width="63" height="88" fill="teal"/></svg>' });
+      const label = url.href === resultThumbnail ? 'Brisela' : 'Front';
+      return route.fulfill({ contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="63" height="88"><rect width="63" height="88" fill="teal"/><text y="20">${label}</text></svg>` });
     }
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.continue();
@@ -71,15 +73,16 @@ try {
   for (const [i, name] of [gisela, bruna].entries()) {
     const row = page.locator('.print-review-card').filter({ has: page.getByRole('heading', { name }) });
     await row.getByText('Double-sided', { exact: true }).waitFor();
+    assert.equal(await row.getByRole('link', { name: `Enlarge ${name} front artwork` }).getAttribute('href'), cards[i].image_uris.normal);
     const back = row.getByRole('link', { name: `Enlarge ${name} back artwork` });
-    assert.ok((await back.getAttribute('href')).includes(backs[i]));
-    await row.getByText(`Back · ${brisela} (meld half)`, { exact: true }).waitFor();
+    assert.equal(await back.getAttribute('href'), resultThumbnail);
+    await row.getByText(`Back · ${brisela} (full meld result)`, { exact: true }).waitFor();
     assert.equal(await back.locator('img').evaluate(img => img.decode().then(() => img.naturalWidth)), 63);
     if (i === 0) {
       await row.getByRole('button', { name: 'Pick art' }).click();
       const picker = page.getByRole('dialog');
-      await picker.getByText(`Back · ${brisela} (meld half)`, { exact: true }).waitFor();
-      assert.ok((await picker.locator('img').nth(1).getAttribute('src')).includes(backs[i]));
+      await picker.getByText(`Back · ${brisela} (full meld result)`, { exact: true }).waitFor();
+      assert.equal(await picker.locator('img').nth(1).getAttribute('src'), resultThumbnail);
       await page.keyboard.press('Escape');
     }
   }
@@ -90,7 +93,7 @@ try {
   await page.getByRole('heading', { name: 'Print-list batches' }).waitFor();
   assert.equal(creation.expectedPlanHash, reviewed.planHash);
   assert.equal(creation.queueOnReady, false);
-  console.log('Chrome reviewed INR Gisela and Bruna with distinct native back images, showed both faces in Pick art, and submitted the three reviewed copies as a PDF-only batch.');
+  console.log('Chrome verified distinct INR fronts, the same complete Brisela back in both reviews and Pick art, and PDF-only creation for all three requested copies.');
 } finally {
   globalThis.fetch = originalFetch;
   await browser.close();

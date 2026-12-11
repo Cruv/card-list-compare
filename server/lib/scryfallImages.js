@@ -4,7 +4,7 @@
  * failures before exposing an artifact (a DFC is unusable without both faces).
  */
 import { imageFormat, MAX_IMAGE_COPIES, MAX_IMAGE_BYTES, MAX_JOB_IMAGE_BYTES } from './imageValidation.js';
-import { resolvePrintMeld, scryfallMeldBackUrl } from '../../src/lib/printMeld.js';
+import { resolvePrintMeld, scryfallMeldBackUrl, scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
 
 const SCRYFALL_API = 'https://api.scryfall.com';
 const BATCH_SIZE = 75;
@@ -286,13 +286,13 @@ async function fetchSingleImage(url, availableBytes, { signal, redirect } = {}) 
   }, signal);
 }
 
-export function fetchFrozenScryfallImage(value, signal) {
+export function fetchFrozenScryfallImage(value, signal, availableBytes = MAX_IMAGE_BYTES) {
   let url;
   try { url = new URL(value); }
   catch { throw new Error('The frozen Scryfall face has no valid image URL'); }
   if (url.protocol !== 'https:' || !['cards.scryfall.io', 'c1.scryfall.com', 'img.scryfall.com'].includes(url.hostname)
     || url.port || url.username || url.password) throw new Error('The frozen Scryfall face has no supported image URL');
-  return fetchSingleImage(url.href, MAX_IMAGE_BYTES, { signal, redirect: 'error' });
+  return fetchSingleImage(url.href, availableBytes, { signal, redirect: 'error' });
 }
 
 /** The back catalogue identifies a physical back independently of the front printing. */
@@ -353,9 +353,13 @@ async function downloadImages(cards, cache, progressCallback, signal) {
         const wasCached = !!buffer;
         if (!buffer) {
           allCached = false;
-          buffer = face === 'back' && card.meldBack
-            ? await fetchScryfallMeldBack(card.meldBack.id, signal, availableBytes)
-            : await fetchSingleImage(url, availableBytes, { signal });
+          if (face === 'back' && card.meldBack?.sourceFace === 'meld_result') {
+            buffer = await fetchFrozenScryfallImage(scryfallMeldResultUrl(card.meldBack.id), signal, availableBytes);
+          } else if (face === 'back' && card.meldBack) {
+            buffer = await fetchScryfallMeldBack(card.meldBack.id, signal, availableBytes);
+          } else {
+            buffer = await fetchSingleImage(url, availableBytes, { signal });
+          }
           format = imageFormat(buffer);
           if (cardCache) {
             if (card.setCode && card.collectorNumber) cardCache.cacheImage(card.setCode, card.collectorNumber, cacheFace, buffer);

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import express from 'express';
 import { printCardKey } from '../../src/lib/printSelection.js';
+import { scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
 
 const fixtures = vi.hoisted(() => ({ render: vi.fn(), liveArtwork: vi.fn(), lookup: vi.fn(), recover: vi.fn() }));
 vi.mock('../lib/printGenerator.js', async original => ({ ...await original(), generatePrintPdfs: fixtures.render,
@@ -169,6 +170,37 @@ async function review(batch, layout) {
 }
 
 describe('alternate layout from immutable print receipts', () => {
+  it('identifies the complete meld result to the renderer in a new batch and a regenerated layout', async () => {
+    const name = 'Gisela, the Broken Blade', resultName = 'Brisela, Voice of Nightmares';
+    const frontId = '04506bad-3856-4184-8dda-941ded60f41a', resultId = '7e926e19-553c-470a-afde-358541af5caa';
+    const front = 'https://cards.scryfall.io/png/front/0/4/' + frontId + '.png', back = scryfallMeldResultUrl(resultId);
+    fixtures.lookup.mockImplementation(async cards => cards.map(card => ({
+      ...card, layout: 'meld', isDFC: true, scryfallId: frontId, faceNames: [name, resultName],
+      meldBack: { id: resultId, resultName, sourceFace: 'meld_result' }, imageUrls: { front, back },
+    })));
+    fixtures.liveArtwork.mockImplementation((await vi.importActual('../lib/printQueueImages.js')).preparePrintImages);
+    const http = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+      if (url === front || url === back) return Promise.resolve(new Response(png(url === front ? 10 : 20), { headers: { 'Content-Type': 'image/png' } }));
+      return http(url, options);
+    });
+    const body = { cardText: `1 ${name} (INR) [24]` };
+    const preview = await post('/api/print-lists/plan', body);
+    const { plan } = await preview.json();
+    const created = await post('/api/print-lists/jobs', { ...body, expectedPlanHash: plan.planHash, idempotencyKey: randomUUID() });
+    expect(created.status).toBe(202);
+    const { job } = await created.json();
+    await queue.processNextPrintJob();
+    expect(fixtures.render.mock.calls[0][0].cards).toEqual([expect.objectContaining({ backSourceFace: 'meld_result' })]);
+    const api = `/api/print-lists/jobs/${job.id}/alternate-layout`;
+    const alternate = await review({ api }, dahle);
+    const regenerated = await post(api, { ...dahle, expectedPlanHash: alternate.plan.planHash, idempotencyKey: randomUUID() });
+    expect(regenerated.status).toBe(202);
+    await queue.processNextPrintJob();
+    expect(fixtures.render.mock.calls[1][0].cards).toEqual([expect.objectContaining({ backSourceFace: 'meld_result' })]);
+    expect(fixtures.liveArtwork).toHaveBeenCalledOnce();
+  });
+
   it('reviews the exact tracked copies and creates one PDF-only batch before an explicit supported queue request', async () => {
     const original = frozenBatch();
     const before = rowFor(original.id), events = eventsFor(original.id);

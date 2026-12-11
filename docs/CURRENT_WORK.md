@@ -1,6 +1,13 @@
 # Current work checkpoint
 
-## Printing meld cards
+## Printing the complete meld result
+
+- v2.76.1 starts at `4e2e387`. The previous release gave each component its physical half. New reviews use the complete result linked by Scryfall. Gisela (INR 24) and Bruna (INR 14) both get a card-sized Brisela on the back, so players can turn them over and stack them when they meld.
+- An existing batch retains its reviewed artwork through retries and alternate-layout generation. A fresh review selects the full result. Either component can print independently and in any requested quantity.
+- The result fits proportionally inside the cut. This includes the taller Urza, Planeswalker scan linked by Urza, Lord Protector (BRO 225) and The Mightstone and Weakstone (BRO 238). Any extra space takes its color from the nearest edge of the scan.
+- Chrome reproduced the old half-back preview and verified the shared full result in review and Pick art. A Dahle PDF generated from the two actual INR printings showed Brisela’s title, rules and 9/10 on both backs. Synthetic fixtures checked all five layouts, including the blank reverse of an ordinary card and a solo Bruna. Verification was digital.
+
+## Original half-back printing
 
 - v2.76.0 starts at `82ca7bc`, where Print blocked every meld card. Tracked decks and standalone lists now use the selected printing’s physical reverse from Scryfall. Gisela, the Broken Blade (INR 24) gets Brisela’s title and artwork half. Bruna, the Fading Light (INR 14) gets the rules-text half. Each can print alone or in any requested quantity.
 - Review and Pick art show both faces. A printing without an identifiable physical meld back needs a different printing. Saved batches retain each face’s artwork identity and checksum for regeneration.

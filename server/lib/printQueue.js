@@ -408,6 +408,7 @@ export async function processNextPrintJob() {
       ...guides, ...color,
       cards: copies.map(copy => ({
         id: copy.id, frontPath: copy.front.path, ...(copy.back ? { backPath: copy.back.path } : {}),
+        ...(copy.back?.sourceFace === 'meld_result' ? { backSourceFace: 'meld_result' } : {}),
         ...(isDahlePrintPreset(plan.printPreset) ? { displayName: copy.displayName, frontSource: copy.front.source,
           ...(copy.back ? { backSource: copy.back.source } : {}) } : {}),
       })),

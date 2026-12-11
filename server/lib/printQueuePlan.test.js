@@ -6,6 +6,7 @@ import { get } from '../db.js';
 import { fetchCardImageUrls } from './scryfallImages.js';
 import { buildPrintPlan, publicPrintPlan, planPhysicalCopies } from './printQueuePlan.js';
 import { printCardKey } from '../../src/lib/printSelection.js';
+import { scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
 
 describe('physical print copy planning', () => {
   it('plans positive increases, never removed or already-present copies', () => {
@@ -317,36 +318,35 @@ describe('resolved artwork review', () => {
   describe('physical meld parts', () => {
     const gisela = 'Gisela, the Broken Blade', bruna = 'Bruna, the Fading Light';
     const resultName = 'Brisela, Voice of Nightmares';
-    const topId = '130c9fd0-22e2-434a-afc9-0890ce7b368c', bottomId = '5353eb15-86a9-42fb-87e6-10d0b2fda365';
+    const resultId = '7e926e19-553c-470a-afde-358541af5caa';
     const giselaId = '04506bad-3856-4184-8dda-941ded60f41a', brunaId = '6fccdb60-5fce-4a6e-a709-b986f9a4b653';
     function meldPart(card) {
-      const id = card.displayName === gisela ? topId : bottomId;
-      const url = `https://backs.scryfall.io/png/${id[0]}/${id[1]}/${id}.png`;
       return { ...dfc(card), layout: 'meld', scryfallId: card.displayName === gisela ? giselaId : brunaId,
-        faceNames: [card.displayName, resultName], imageUrls: { front: 'front.png', back: url }, meldBack: { id, resultName } };
+        faceNames: [card.displayName, `${resultName} (full meld result)`], imageUrls: { front: 'front.png', back: scryfallMeldResultUrl(resultId) },
+        meldBack: { id: resultId, resultName, sourceFace: 'meld_result' } };
     }
     beforeEach(() => {
       target.deck_text = `2 ${gisela} (INR) [24]\n1 ${bruna} (INR) [14]`;
       fetchCardImageUrls.mockImplementation(async cards => cards.map(meldPart));
     });
-    it('reviews each requested copy with its own half, even without the other part', async () => {
+    it('reviews unequal quantities or a single component with the same complete result', async () => {
       const plan = await buildPrintPlan(1, 1);
       expect(fetchCardImageUrls).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ resolveMeld: true }));
       expect(plan).toMatchObject({ readyToGenerate: true, totalCopies: 3, doubleFacedCopies: 3, ordinaryCopies: 0 });
       expect(plan.resolvedCards).toMatchObject([
-        { scryfallId: giselaId, quantity: 2, faces: [{ identifier: giselaId }, { identifier: topId, sourceFace: 'meld_back', status: 'ready' }] },
-        { scryfallId: brunaId, quantity: 1, faces: [{ identifier: brunaId }, { identifier: bottomId, sourceFace: 'meld_back', status: 'ready' }] },
+        { scryfallId: giselaId, quantity: 2, faces: [{ identifier: giselaId }, { identifier: resultId, sourceFace: 'meld_result', status: 'ready' }] },
+        { scryfallId: brunaId, quantity: 1, faces: [{ identifier: brunaId }, { identifier: resultId, sourceFace: 'meld_result', status: 'ready' }] },
       ]);
       const solo = await buildPrintPlan(1, null, { cardText: `1 ${bruna} (INR) [14]` });
       expect(solo).toMatchObject({ readyToGenerate: true, totalCopies: 1, doubleFacedCopies: 1, resolvedCards: [{ scryfallId: brunaId }] });
     });
 
-    it('changes the plan hash when the native back scan changes', async () => {
+    it('changes the plan hash when the linked result printing changes', async () => {
       const options = { cardText: `1 ${bruna} (INR) [14]` };
       const original = await buildPrintPlan(1, null, options);
       fetchCardImageUrls.mockImplementationOnce(async cards => cards.map(input => {
         const card = meldPart(input), id = '1138862e-e14a-4586-af21-98b9c904e889';
-        return { ...card, imageUrls: { ...card.imageUrls, back: `https://backs.scryfall.io/png/1/1/${id}.png` },
+        return { ...card, imageUrls: { ...card.imageUrls, back: scryfallMeldResultUrl(id) },
           meldBack: { ...card.meldBack, id } };
       }));
       const changed = await buildPrintPlan(1, null, options);
@@ -354,12 +354,12 @@ describe('resolved artwork review', () => {
       expect(changed.planHash).not.toBe(original.planHash);
     });
 
-    it('blocks an unverified physical half and explains a meld result entered as a card', async () => {
+    it('blocks an unverified result and explains a meld result entered as a card', async () => {
       fetchCardImageUrls.mockImplementationOnce(async cards => cards.map(card => ({ ...resolved(card), layout: 'meld' })));
       const unverified = await buildPrintPlan(1, 1);
       expect(unverified.readyToGenerate).toBe(false);
       expect(unverified.ordinaryCopies).toBeNull();
-      expect(unverified.resolvedCards[0].errors.join(' ')).toMatch(/meld back/i);
+      expect(unverified.resolvedCards[0].errors.join(' ')).toMatch(/meld result/i);
       const reason = 'This is a meld result. Add its two physical cards to the list.';
       fetchCardImageUrls.mockImplementationOnce(async cards => cards.map(card => ({
         ...resolved(card), layout: 'meld', lookupFailures: [{ face: 'back', reason }],
@@ -368,8 +368,8 @@ describe('resolved artwork review', () => {
       expect(oversized.readyToGenerate).toBe(false);
       expect(oversized.resolvedCards[0].errors).toContain(reason);
     });
-    it('reports only the back when a meld component has a verified front and no native half', async () => {
-      const reason = 'Scryfall has no verified meld half for this printing.';
+    it('reports only the back when a meld component has a verified front and no linked result', async () => {
+      const reason = 'Scryfall has no verified meld result for this printing.';
       fetchCardImageUrls.mockImplementationOnce(async cards => cards.map(card => ({
         ...meldPart(card), meldBack: null, imageUrls: { front: 'front.png', back: null },
         lookupFailures: [{ face: 'back', reason }],
@@ -383,7 +383,7 @@ describe('resolved artwork review', () => {
         missingArtwork: [{ displayName: gisela, face: 'back', reason }],
       });
     });
-    it('requires an explicit Scryfall choice when saved MPC art does not identify a meld half', async () => {
+    it('requires an explicit Scryfall choice to verify the full result for saved MPC art', async () => {
       target.deck_text = `1 ${gisela} (INR) [24]`;
       deck.mpc_art_overrides = JSON.stringify([
         [gisela, { identifier: 'saved-gisela-front' }], [resultName, { identifier: 'whole-meld-result' }],
@@ -395,7 +395,7 @@ describe('resolved artwork review', () => {
       const printingOverrides = [{ selectionKey: plan.cards[0].selectionKey, scryfallId: giselaId }];
       const selected = await buildPrintPlan(1, 1, { artSource: 'saved-mpc', printingOverrides });
       expect(selected).toMatchObject({ readyToGenerate: true, resolvedCards: [{ artSource: 'scryfall',
-        faces: [{ identifier: giselaId }, { identifier: topId, sourceFace: 'meld_back' }] }] });
+        faces: [{ identifier: giselaId }, { identifier: resultId, sourceFace: 'meld_result' }] }] });
     });
   });
   it('uses canonical front artwork when the requested deck line is a DFC back alias', async () => {
