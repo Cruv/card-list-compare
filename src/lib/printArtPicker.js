@@ -1,3 +1,5 @@
+import { resolvePrintMeld } from './printMeld.js';
+
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const MAX_ART_PAGES = 5;
 
@@ -18,6 +20,11 @@ export function printingChoice(card, oracleId) {
   const faces = sourceFaces.map((face, index) => ({ name: face.name || card.name,
     face: index ? 'back' : 'front', url: previewUrl(face.image_uris) }));
   if (faces.some(face => !face.url)) return null;
+  if (card.layout === 'meld') {
+    const meld = resolvePrintMeld(card);
+    if (!meld.meldBack || faces.length !== 1) return null;
+    faces.push({ name: meld.faceName, face: 'back', url: meld.thumbnailUrl });
+  }
   return { id: card.id, name: card.name, setName: card.set_name || card.set || '',
     setCode: card.set || '', collectorNumber: card.collector_number || '',
     artist: card.artist || card.card_faces?.map(face => face.artist).filter(Boolean).join(' / ') || '', faces };

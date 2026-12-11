@@ -311,6 +311,25 @@ describe('saving print artwork to the current deck', () => {
     expect((await preview()).cards).toEqual(expect.arrayContaining([expect.objectContaining({ setCode: 'plst', collectorNumber: 'M10-146', quantity: 2 })]));
   });
 
+  it('saves a verified meld printing and rejects one without its exact physical back', async () => {
+    const name = 'Gisela, the Broken Blade', resultName = 'Brisela, Voice of Nightmares';
+    const id = '130c9fd0-22e2-434a-afc9-0890ce7b368c', printing = '04506bad-3856-4184-8dda-941ded60f41a';
+    db.run('UPDATE deck_snapshots SET deck_text = ? WHERE id = 1', [`1 ${name} (EMN) [28] *F*`]);
+    const body = { ...reviewed(), selectionKey: printCardKey({ name, setCode: 'emn', collectorNumber: '28' }), scryfallId: printing };
+    const selected = cards => lookup(cards, { setCode: 'inr', collectorNumber: '24' }).map(card => ({
+      ...card, oracleId: 'gisela-oracle', layout: 'meld', isDFC: true, faceNames: [name, resultName],
+      imageUrls: { back: `https://backs.scryfall.io/png/1/3/${id}.png` }, meldBack: { id, resultName },
+    }));
+    services.fetchCardImageUrls.mockImplementationOnce(async cards => selected(cards).map(card => ({ ...card, meldBack: null })));
+    expect((await submit(body)).status).toBe(422);
+    expect(db.all('SELECT id FROM deck_snapshots WHERE tracked_deck_id = 1')).toHaveLength(1);
+    services.fetchCardImageUrls.mockImplementationOnce(async cards => selected(cards));
+    const response = await submit(body);
+    expect(response.status).toBe(201);
+    const { snapshot } = await response.json();
+    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text).toBe(`1 ${name} (inr) [24] *F*`);
+  });
+
   it('checks ownership and exact current version before starting the lookup', async () => {
     const body = reviewed();
     expect((await submit(body, 'user-2')).status).toBe(404);

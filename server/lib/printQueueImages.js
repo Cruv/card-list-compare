@@ -2,10 +2,11 @@ import { constants, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, open, realpath, writeFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fetchCardImageUrls, downloadCardImagesWithCache, fetchFrozenScryfallImage, ImageCompletenessError } from './scryfallImages.js';
+import { fetchCardImageUrls, downloadCardImagesWithCache, fetchFrozenScryfallImage, fetchScryfallMeldBack, ImageCompletenessError } from './scryfallImages.js';
+import { scryfallMeldBackUrl } from '../../src/lib/printMeld.js';
 import { imageFormat, MAX_IMAGE_BYTES } from './imageValidation.js';
 import { MAX_PRINT_SOURCE_BYTES } from './printQueueLimits.js';
-import { sha256, printError, savedPrintArt, MAX_PRINT_COPIES } from './printQueuePlan.js';
+import { sha256, printError, savedPrintArt, isResolvedMeldPart, MAX_PRINT_COPIES } from './printQueuePlan.js';
 
 // Same fixed full-resolution proxy as the existing MPC client. This print path
 // additionally bounds encoded/decoded bytes and rejects incomplete image data.
@@ -63,9 +64,17 @@ export async function preparePrintImages(plan, jobDir, onProgress, signal) {
     || resolved.some(card => !card.scryfallId || card.errors?.length || card.faces?.some(face => face.status !== 'ready')))) {
     throw printError('Reviewed artwork is incomplete. Review a fresh print plan.');
   }
-  // A queued preparation from an older app version may not have a resolved
-  // review yet. It must not turn a meld card into an ordinary front-only copy.
-  if (resolved.some(card => card.layout === 'meld' || (card.isDFC && card.faceNames?.length !== 2))) {
+  const cardSource = card => card.artSource || card.faces?.[0]?.source || plan.artSource;
+  // Only a reviewed physical meld part identifies which back to place on this copy.
+  // Older queued plans cannot infer that identity from a combined result name.
+  for (const card of resolved.filter(card => card.layout === 'meld')) {
+    const back = card.faces?.find(face => face.face === 'back');
+    if (!(plan.version >= 2 && isResolvedMeldPart(card) && cardSource(card) === 'scryfall'
+      && back?.source === 'scryfall' && back.sourceFace === 'meld_back' && back.identifier === card.meldBack.id)) {
+      throw printError('The meld back was not verified for this physical printing. Review a fresh print plan.');
+    }
+  }
+  if (resolved.some(card => card.isDFC && card.faceNames?.length !== 2)) {
     throw printError('This multi-sided layout is not supported for printing. Review a fresh print plan.');
   }
   const copies = [];
@@ -89,7 +98,6 @@ export async function preparePrintImages(plan, jobDir, onProgress, signal) {
     imageMetadata.set(buffer, metadata);
     return { ...metadata, source, identifier, face };
   };
-  const cardSource = card => card.artSource || card.faces?.[0]?.source || plan.artSource;
   if (resolved.some(card => !['scryfall', 'saved-mpc'].includes(cardSource(card)))) throw printError('Unsupported reviewed artwork source');
   const scryfallCards = resolved.filter(card => cardSource(card) === 'scryfall');
   const preparedScryfall = new Map();
@@ -115,6 +123,7 @@ export async function preparePrintImages(plan, jobDir, onProgress, signal) {
       const frontIdentifier = card.scryfallId || `${card.setCode}/${card.collectorNumber}`;
       const pairedBack = card.faces?.find(face => face.face === 'back' && face.sourceFace === 'front');
       const pairedFrontName = pairedBack && card.faces.find(face => face.face === 'front')?.name;
+      const meldBack = card.layout === 'meld' ? card.meldBack : null;
       for (let quantity = 0; quantity < card.quantity; quantity++, index++) {
         const front = images.get(`${index}:front`), back = images.get(`${index}:back`);
         if (!front || (card.isDFC && !back)) throw printError(`Missing physical-copy face for ${card.displayName}`);
@@ -122,7 +131,8 @@ export async function preparePrintImages(plan, jobDir, onProgress, signal) {
           scryfallId: card.scryfallId || null, oracleId: card.oracleId || null,
           front: { ...storeImage(front, 'scryfall', frontIdentifier, 'front'), ...(pairedFrontName ? { name: pairedFrontName } : {}) },
           ...(card.isDFC ? { back: {
-            ...storeImage(back, 'scryfall', pairedBack?.identifier ?? frontIdentifier, 'back'),
+            ...storeImage(back, 'scryfall', meldBack?.id ?? pairedBack?.identifier ?? frontIdentifier, 'back'),
+            ...(meldBack ? { sourceFace: 'meld_back', name: card.faceNames[1] } : {}),
             ...(pairedBack ? { sourceFace: pairedBack.sourceFace, name: pairedBack.name, setCode: pairedBack.setCode,
               collectorNumber: pairedBack.collectorNumber } : {}),
           } } : {}),
@@ -191,10 +201,13 @@ export function frozenManifest(source, expectedHash = source.manifest_sha256) {
 }
 
 function validFrozenFace(image, face) {
-  return image?.face === face && /^[a-f0-9]{64}$/.test(image.sha256) && ['png', 'jpg'].includes(image.format)
-    && Number.isSafeInteger(image.size) && image.size > 0 && image.size <= MAX_IMAGE_BYTES
-    && (image.sourceFace === undefined || (image.sourceFace === 'front' && face === 'back' && image.source === 'scryfall'
-      && PRINTING_ID.test(image.identifier) && [image.name, image.setCode, image.collectorNumber].every(value => typeof value === 'string' && value.length)));
+  if (image?.face !== face || !/^[a-f0-9]{64}$/.test(image.sha256) || !['png', 'jpg'].includes(image.format)
+    || !Number.isSafeInteger(image.size) || image.size <= 0 || image.size > MAX_IMAGE_BYTES) return false;
+  if (image.sourceFace === undefined) return true;
+  if (face !== 'back' || image.source !== 'scryfall') return false;
+  if (image.sourceFace === 'meld_back') return !!scryfallMeldBackUrl(image.identifier);
+  return image.sourceFace === 'front' && PRINTING_ID.test(image.identifier)
+    && [image.name, image.setCode, image.collectorNumber].every(value => typeof value === 'string' && value.length);
 }
 
 function exactImage(buffer, image) {
@@ -240,6 +253,7 @@ function frozenFacePrinting(copy, image) {
 async function recoverFrozenImage(copy, image, resolvedCards, lookup, signal) {
   if (image.source === 'saved-mpc') return mpcImage(image.identifier, signal);
   if (image.source !== 'scryfall') throw new Error('no supported frozen artwork source');
+  if (image.sourceFace === 'meld_back') return fetchScryfallMeldBack(image.identifier, signal);
   const id = PRINTING_ID.test(image.identifier) ? image.identifier.toLowerCase() : null;
   const pairedBack = image.sourceFace === 'front';
   const providerFace = pairedBack ? 'front' : image.face;

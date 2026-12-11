@@ -4,7 +4,7 @@ import { printCardKey } from '../../src/lib/printSelection.js';
 import { pruneSnapshots } from './pruneSnapshots.js';
 import { fetchCardImageUrls } from './scryfallImages.js';
 import { latestSnapshot, textHash } from './structuredSnapshots.js';
-import { MAX_PRINT_COPIES, printError } from './printQueuePlan.js';
+import { isResolvedMeldPart, MAX_PRINT_COPIES, printError } from './printQueuePlan.js';
 
 function readChoice(input) {
   const { selectionKey, scryfallId } = input || {};
@@ -79,7 +79,7 @@ export async function savePrintArtToDeck(userId, deckId, input) {
     return [original, { ...original, requestedScryfallId: scryfallId }];
   });
   const resolved = await fetchCardImageUrls(requestedPrintings, {
-    allowIncomplete: true, includePrintingDetails: true, signal: AbortSignal.timeout(20_000),
+    allowIncomplete: true, includePrintingDetails: true, resolveMeld: true, signal: AbortSignal.timeout(20_000),
   });
 
   const originals = new Map(resolved.filter(card => !card.requestedScryfallId).map(card => [card.selectionKey, card]));
@@ -89,7 +89,7 @@ export async function savePrintArtToDeck(userId, deckId, input) {
     const card = includedCards.get(selectionKey);
     const printing = exactPaperPrinting(after?.printingDetails);
     if (!before?.oracleId || before.oracleId !== after?.oracleId || after.scryfallId !== scryfallId
-      || !printing || after.layout === 'meld' || after.lookupFailures?.length) {
+      || !printing || (after.layout === 'meld' && !isResolvedMeldPart(after)) || after.lookupFailures?.length) {
       const name = request.bulk ? card.displayName : 'the saved card';
       throw printError(`This Scryfall printing could not be verified for ${name}. Check the artwork and try again.`, 422);
     }

@@ -4,6 +4,7 @@ function ArtworkFace({ cardName, face }) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const url = face.thumbnailUrl && `${face.thumbnailUrl}${attempt ? `${face.thumbnailUrl.includes('?') ? '&' : '?'}clc_preview_retry=${attempt}` : ''}`;
+  const caption = face.face === 'front' ? 'Front' : face.sourceFace ? `Back · ${face.name}` : 'Back';
   return <figure className="print-review-face">
     {face.status === 'ready' && url && !failed
       ? <a href={face.thumbnailUrl} target="_blank" rel="noreferrer" aria-label={`Enlarge ${cardName} ${face.face} artwork`}>
@@ -12,7 +13,7 @@ function ArtworkFace({ cardName, face }) {
       : <div className="print-review-image-missing"><p>{face.error || (failed ? 'Thumbnail could not load.' : `No ${face.face} artwork is available.`)}</p>
         {failed && <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setFailed(false); setAttempt(value => value + 1); }}>Retry thumbnail</button>}
       </div>}
-    <figcaption title={face.name || undefined}>{face.face === 'back' ? face.sourceFace === 'front' ? `Back · ${face.name}` : 'Back' : 'Front'}</figcaption>
+    <figcaption title={face.name || undefined}>{caption}</figcaption>
   </figure>;
 }
 
