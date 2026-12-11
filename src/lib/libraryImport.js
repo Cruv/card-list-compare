@@ -3,7 +3,7 @@ export const libraryImportKey = userId => `clc-library-import:${userId}`;
 export const emptyLibraryDraft = () => ({ tab: 'sources', name: '', text: '', url: '' });
 
 function validDraft(value) {
-  return value && ['sources', 'text', 'url'].includes(value.tab) &&
+  return value && ['sources', 'text', 'url', 'research'].includes(value.tab) &&
     typeof value.name === 'string' && value.name.length <= 200 &&
     typeof value.text === 'string' && value.text.length <= 500000 &&
     typeof value.url === 'string' && value.url.length <= 2000;

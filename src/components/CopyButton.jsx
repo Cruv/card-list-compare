@@ -3,7 +3,7 @@ import Icon from './Icon';
 import { toast } from './Toast';
 import './CopyButton.css';
 
-export default memo(function CopyButton({ getText, label = 'Copy', className = 'copy-btn' }) {
+export default memo(function CopyButton({ getText, label = 'Copy', ariaLabel = label, className = 'copy-btn' }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef(null);
   useEffect(() => () => clearTimeout(timerRef.current), []);
@@ -43,7 +43,7 @@ export default memo(function CopyButton({ getText, label = 'Copy', className = '
   }
 
   return (
-    <button className={className} onClick={handleCopy} type="button" aria-label={label}>
+    <button className={className} onClick={handleCopy} type="button" aria-label={ariaLabel}>
       <Icon name={copied ? 'check' : 'cards'} size={16} />
       <span aria-live="polite">{copied ? 'Copied!' : label}</span>
     </button>
