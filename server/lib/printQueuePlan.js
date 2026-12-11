@@ -5,6 +5,7 @@ import { printCardKey, isBasicLand } from '../../src/lib/printSelection.js';
 import { normalizeCardName, normalizedName } from '../../src/lib/cardIdentity.js';
 import { get } from '../db.js';
 import { fetchCardImageUrls } from './scryfallImages.js';
+import { scryfallMeldBackUrl } from '../../src/lib/printMeld.js';
 import { dahleGuideOptions, foilProfileOptions, newPrintPaperSelection, printPaperSelection } from './printPaper.js';
 import { DOUBLE_FACED_FIRST } from './printWorkflow.js';
 
@@ -394,6 +395,15 @@ function applyTokenFacePreference(card, requirePrintedLocator, resolvedBack) {
     thumbnailUrls: { front: thumbnail, back: thumbnail } };
 }
 
+/** Each physical meld part has its own pre-oriented back scan on Scryfall. */
+export function isResolvedMeldPart(card) {
+  const back = card.meldBack;
+  const backUrl = scryfallMeldBackUrl(back?.id);
+  return card.layout === 'meld' && card.isDFC === true && card.faceNames?.length === 2
+    && SCRYFALL_PRINTING_ID.test(card.scryfallId) && !!backUrl && back.id.toLowerCase() !== card.scryfallId.toLowerCase()
+    && typeof back.resultName === 'string' && !!back.resultName.trim() && card.imageUrls?.back === backUrl;
+}
+
 /** Resolve exact printing/face identities before review; no image bytes are downloaded here. */
 export async function buildPrintPlan(userId, deckId, options = {}) {
   const { paperSize, printPreset } = newPrintPaperSelection(options.paperSize, options.printPreset);
@@ -408,7 +418,7 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('Artwork metadata review exceeded 60 seconds. Review the print list again.')), PRINT_METADATA_TIMEOUT_MS);
   timer.unref?.();
-  const lookupOptions = { allowIncomplete: true, signal: controller.signal };
+  const lookupOptions = { allowIncomplete: true, resolveMeld: true, signal: controller.signal };
   let resolved;
   let resolvedBacks = [];
   try {
@@ -427,29 +437,38 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
     const card = applyTokenFacePreference(original, inputs.mode === 'tokens', resolvedBack);
     const artSource = card.requestedScryfallId ? 'scryfall' : inputs.artSource;
     const identityKnown = !!card.scryfallId;
-    const unsupported = card.layout === 'meld'
-      ? 'Meld cards need a special paired back layout and cannot be generated yet'
+    const meld = card.layout === 'meld';
+    const meldBack = meld && isResolvedMeldPart(card) ? card.meldBack : null;
+    const unsupported = meld && !meldBack
+      ? card.lookupFailures?.find(item => item.face === 'back' || item.face === 'card')?.reason
+        || 'The printed meld back could not be verified. Choose another printing with Pick art.'
       : card.isDFC && card.faceNames?.length !== 2 ? 'This multi-sided layout is not supported for printing' : null;
     // MPC provides its own pixels, but still requires a resolved physical layout.
     const lookupFailures = (card.lookupFailures || []).filter(item => artSource === 'scryfall' || item.face === 'card');
     const errors = lookupFailures.map(item => item.reason);
     if (!identityKnown && !errors.length) errors.push('Card/printing could not be resolved');
-    if (unsupported) errors.push(unsupported);
+    if (unsupported && !errors.includes(unsupported)) errors.push(unsupported);
     const faces = (card.isDFC ? ['front', 'back'] : ['front']).map(face => {
       const name = card.faceNames?.[face === 'front' ? 0 : 1] || (face === 'front' ? card.displayName : 'Unknown back face');
-      const art = artSource === 'saved-mpc' ? savedPrintArt(inputs.savedArtwork, card, face) : null;
+      const meldReverse = meld && face === 'back';
+      // A saved image keyed by the result name cannot identify either physical half.
+      const art = artSource === 'saved-mpc' && !meldReverse ? savedPrintArt(inputs.savedArtwork, card, face) : null;
       const customBack = face === 'back' ? card.tokenBack : null;
       const backLocator = customBack ? JSON.parse(customBack.selectionKey) : null;
-      const identifier = artSource === 'saved-mpc' ? art?.identifier || null : customBack?.scryfallId || card.scryfallId || null;
+      const identifier = artSource === 'saved-mpc' ? art?.identifier || null
+        : meldReverse ? meldBack?.id || null : customBack?.scryfallId || card.scryfallId || null;
       const selected = artSource === 'saved-mpc' ? /^[a-zA-Z0-9_-]{10,120}$/.test(identifier || '') : !!card.imageUrls?.[face];
       const faceError = lookupFailures.find(item => item.face === face)?.reason;
-      const error = !identityKnown ? errors[0] : unsupported || (customBack && faceError) || (!selected
+      const layoutError = meld && card.isDFC && face === 'front' ? null : unsupported;
+      const meldArtError = meldReverse && artSource === 'saved-mpc' ? 'Use Pick art to select a Scryfall printing with its matching meld back.' : null;
+      const error = !identityKnown ? errors[0] : layoutError || meldArtError || (customBack && faceError) || (!selected
         ? artSource === 'saved-mpc' ? `No saved ${face} artwork selection for ${name}` : `No ${face} image URL available`
         : faceError || null);
       if (error && !errors.includes(error)) errors.push(error);
       return { face, name, source: artSource, identifier,
         thumbnailUrl: selected ? artSource === 'saved-mpc' ? `/api/mpc/thumbnail/${identifier}` : card.thumbnailUrls?.[face] || card.imageUrls?.[face] : null,
         sourceName: art?.sourceName || null, extension: art?.extension || null,
+        ...(meldReverse && artSource === 'scryfall' && meldBack ? { sourceFace: 'meld_back' } : {}),
         ...(backLocator ? { sourceFace: 'front', setCode: resolvedBack?.setCode || backLocator[1],
           collectorNumber: resolvedBack?.collectorNumber || backLocator[2] } : {}),
         status: error ? selected ? 'error' : 'missing' : 'ready', error };

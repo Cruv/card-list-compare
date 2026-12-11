@@ -4,6 +4,7 @@
  * failures before exposing an artifact (a DFC is unusable without both faces).
  */
 import { imageFormat, MAX_IMAGE_COPIES, MAX_IMAGE_BYTES, MAX_JOB_IMAGE_BYTES } from './imageValidation.js';
+import { resolvePrintMeld, scryfallMeldBackUrl } from '../../src/lib/printMeld.js';
 
 const SCRYFALL_API = 'https://api.scryfall.com';
 const BATCH_SIZE = 75;
@@ -88,7 +89,7 @@ function matches(identifier, card, requestedName) {
  * Throws ImageCompletenessError for missing cards, metadata failures, or faces.
  * Name and set-only requests resolve to actual set/collector keys for caching.
  */
-export async function fetchCardImageUrls(cards, { allowIncomplete = false, includePrintingDetails = false, signal } = {}) {
+export async function fetchCardImageUrls(cards, { allowIncomplete = false, includePrintingDetails = false, resolveMeld = false, signal } = {}) {
   if (!cards?.length) return [];
   validateCopies(cards);
   const entriesByKey = new Map();
@@ -170,6 +171,15 @@ export async function fetchCardImageUrls(cards, { allowIncomplete = false, inclu
           entry.thumbnailUrls = entry.isDFC
             ? { front: thumbnail(card.card_faces[0]?.image_uris), back: thumbnail(card.card_faces[1]?.image_uris) }
             : { front: thumbnail(card.image_uris) };
+          if (resolveMeld && entry.layout === 'meld') {
+            const meld = resolvePrintMeld(card);
+            entry.isDFC = true;
+            entry.faceNames = [card.name, meld.faceName || 'Meld back'];
+            entry.imageUrls.back = meld.imageUrl || null;
+            entry.thumbnailUrls.back = meld.thumbnailUrl || null;
+            if (meld.error) lookupErrors.set(entry, meld.error);
+            else entry.meldBack = meld.meldBack;
+          }
         }
       }
     } catch (error) {
@@ -192,7 +202,9 @@ export async function fetchCardImageUrls(cards, { allowIncomplete = false, inclu
         : lookupErrors.get(entry) || 'Card/printing not found on Scryfall'));
     } else {
       for (const face of entry.isDFC ? ['front', 'back'] : ['front']) {
-        if (!entry.imageUrls[face]) entryFailures.push(failure(entry, face, 'No image URL available'));
+        if (entry.imageUrls[face]) continue;
+        const reason = face === 'back' && entry.layout === 'meld' && lookupErrors.get(entry);
+        entryFailures.push(failure(entry, face, reason || 'No image URL available'));
       }
     }
     failures.push(...entryFailures);
@@ -283,6 +295,13 @@ export function fetchFrozenScryfallImage(value, signal) {
   return fetchSingleImage(url.href, MAX_IMAGE_BYTES, { signal, redirect: 'error' });
 }
 
+/** The back catalogue identifies a physical back independently of the front printing. */
+export function fetchScryfallMeldBack(id, signal, availableBytes = MAX_IMAGE_BYTES) {
+  const url = scryfallMeldBackUrl(id);
+  if (!url) throw new Error('Missing or invalid Scryfall meld back identifier');
+  return fetchSingleImage(url, availableBytes, { signal, redirect: 'error' });
+}
+
 /**
  * Progress counts physical files, including both DFC faces and duplicate copies.
  * downloadedImages counts all completed faces, including the cachedImages subset.
@@ -306,8 +325,9 @@ async function downloadImages(cards, cache, progressCallback, signal) {
   for (const card of cards) {
     // A selected Scryfall ID can distinguish language/art variants sharing one
     // set/collector key. Old persistent cache keys cannot prove that identity.
-    const pairedBackId = card.faces?.find(face => face.face === 'back' && face.sourceFace === 'front')?.identifier;
-    const cardCache = card.requestedScryfallId || pairedBackId ? null : cache;
+    const pairedBackId = card.meldBack?.id || card.faces?.find(face => face.face === 'back' && face.sourceFace === 'front')?.identifier;
+    const exactFrontId = card.requestedScryfallId || (card.meldBack && card.scryfallId);
+    const cardCache = exactFrontId || pairedBackId ? null : cache;
     const buffers = {};
     const formats = {};
     let allCached = true;
@@ -315,7 +335,7 @@ async function downloadImages(cards, cache, progressCallback, signal) {
       signal?.throwIfAborted();
       const cacheFace = face === 'back' ? 'back' : null;
       const url = card.imageUrls?.[face];
-      const printingId = (face === 'back' && pairedBackId) || card.requestedScryfallId;
+      const printingId = (face === 'back' && pairedBackId) || exactFrontId;
       const sessionKey = printingId ? `${printingId}:${url}` : url;
       try {
         if (!url) throw new Error('No image URL available');
@@ -333,7 +353,9 @@ async function downloadImages(cards, cache, progressCallback, signal) {
         const wasCached = !!buffer;
         if (!buffer) {
           allCached = false;
-          buffer = await fetchSingleImage(url, availableBytes, { signal });
+          buffer = face === 'back' && card.meldBack
+            ? await fetchScryfallMeldBack(card.meldBack.id, signal, availableBytes)
+            : await fetchSingleImage(url, availableBytes, { signal });
           format = imageFormat(buffer);
           if (cardCache) {
             if (card.setCode && card.collectorNumber) cardCache.cacheImage(card.setCode, card.collectorNumber, cacheFace, buffer);

@@ -100,10 +100,15 @@ explicit baseline and target. The paper-deck marker is the default baseline when
 “latest” is resolved to a specific snapshot during review. Sideboards are optional and off
 by default. **Review print list** resolves the selected printing and displays its actual
 front/back thumbnails, source, copy count and double-sided status. The preview shows the total
-copies and how many sheets print front-only or need a flip. Missing faces, unresolved printings
-and unsupported meld layouts block generation before a job is created. Then choose
+copies and how many sheets print front-only or need a flip. Missing faces or unresolved printings block generation before a job is created. Then choose
 **Generate PDFs** or, for an authorized household
 account, **Generate & print**. Ready PDFs can also be queued later.
+
+For meld cards, add the individual fronts to the list. Each copy gets its printing’s own
+back half, even when its partner is absent. For example, Gisela (INR 24) carries the
+top of Brisela and Bruna (INR 14) carries the bottom. Review both sides under **Pick art**.
+If a printing lacks an identifiable meld back, pick another printing. In a saved MPC
+batch, **Pick art** lets you use a Scryfall printing for just the meld card.
 
 In print review, choose standard **US Letter**, one of the two **Crowned A4** portrait
 presets, or the **Dahle 550 + 63×88 R3 Punch** preset in A4 or US Letter. You can

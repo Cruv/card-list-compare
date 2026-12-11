@@ -31,10 +31,9 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.75.1';
+const APP_VERSION = '2.76.0';
 const WHATS_NEW = [
-  'Start a fresh print list from Prepare or Batches',
-  'Clear extra cards and tokens while keeping the source list',
+  'Print meld cards with their matching back halves',
 ];
 
 function getResetToken() {

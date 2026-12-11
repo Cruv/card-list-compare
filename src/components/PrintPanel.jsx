@@ -1059,7 +1059,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       {capabilities.stationConfigured && !capabilities.canQueue && <p>Your administrator can enable household queue access. You can still download PDFs.</p>}
       <a href="#print-station">Open Printer</a>
     </details>
-    {selectedArtCard && <PrintArtPicker card={selectedArtCard} currentScryfallId={selectedArtChoice?.scryfallId || printingOverrides.find(item => item.selectionKey === selectedArtCard.selectionKey)?.scryfallId || selectedArtCard.scryfallId} stagedSaveToDeck={selectedArtChoice?.saveToDeck} onChoose={pickArt} onClose={() => setSelectedArtCard(null)} canSaveToDeck={canSaveArtToDeck} disabled={busy || creationPending || newDeckVersionNeedsReview} />}
+    {selectedArtCard && <PrintArtPicker card={selectedArtCard} currentScryfallId={selectedArtChoice?.scryfallId || printingOverrides.find(item => item.selectionKey === selectedArtCard.selectionKey)?.scryfallId || (selectedArtCard.artSource === 'scryfall' ? selectedArtCard.scryfallId : null)} stagedSaveToDeck={selectedArtChoice?.saveToDeck} onChoose={pickArt} onClose={() => setSelectedArtCard(null)} canSaveToDeck={canSaveArtToDeck} disabled={busy || creationPending || newDeckVersionNeedsReview} />}
     {tokenPicker && <PrintTokenPicker source={tokenPicker.source} tokensOnly={tokensOnly}
       initialSelections={tokensOnly ? tokenDraft.selections?.filter(({ token }) => !tokenDraft.excludedCards.includes(printCardKey(token))) : undefined}
       initialDoubleSided={tokensOnly ? tokenDraft.doubleSided : undefined} initialPairEdits={tokensOnly ? tokenDraft.pairEdits : undefined}

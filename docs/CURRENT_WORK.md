@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## Printing meld cards
+
+- v2.76.0 starts at `82ca7bc`, where Print blocked every meld card. Tracked decks and standalone lists now use the selected printing’s physical reverse from Scryfall. Gisela, the Broken Blade (INR 24) gets Brisela’s title and artwork half. Bruna, the Fading Light (INR 14) gets the rules-text half. Each can print alone or in any requested quantity.
+- Review and Pick art show both faces. A printing without an identifiable physical meld back needs a different printing. Saved batches retain each face’s artwork identity and checksum for regeneration.
+- Chrome exercised exact printing selection, both thumbnails and PDF-only submission. The Dahle worker rendered a mixed two-sheet batch and a single Bruna using asymmetric synthetic artwork. Checks across twelve PDF pages verified front/back pairing, orientation, numbered stack order and the blank reverse behind the ordinary card. Physical alignment remains unverified.
+
 ## Starting a fresh manual print list
 
 - v2.75.1 starts at `f43a0a5`. On that revision, reopening Prepare after creating a batch brought back the last text import and its paired extras. Standalone Prepare and Batches now offer **Start new list**. It clears the current and previous drafts for the signed-in account. A pending creation retains its original retry key.
