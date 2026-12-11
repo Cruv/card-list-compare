@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { crc32 } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { scryfallMeldBackUrl } from '../../src/lib/printMeld.js';
+import { scryfallMeldBackUrl, scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
 
 vi.mock('../db.js', () => ({ get: vi.fn() }));
 const scryfall = vi.hoisted(() => ({ fetchCardImageUrls: vi.fn(), downloadCardImagesWithCache: vi.fn() }));
@@ -117,36 +117,46 @@ describe('immutable print image preparation', () => {
     expect(error.message).toContain('meld back was not verified');
     expect(fetch).not.toHaveBeenCalled();
   });
-  it('freezes the two reviewed meld halves as distinct back files on their own physical copies', async () => {
+  it.each([
+    { label: 'v2.76.0 job with distinct original halves', sourceFace: 'meld_back', url: scryfallMeldBackUrl, backName: 'Brisela, Voice of Nightmares (meld half)',
+      ids: ['130c9fd0-22e2-434a-afc9-0890ce7b368c', '5353eb15-86a9-42fb-87e6-10d0b2fda365'], backImages: [1, 3] },
+    { label: 'new job with the full result on both cards', sourceFace: 'meld_result', url: scryfallMeldResultUrl, backName: 'Brisela, Voice of Nightmares (full meld result)',
+      ids: ['7e926e19-553c-470a-afde-358541af5caa', '7e926e19-553c-470a-afde-358541af5caa'], backImages: [1, 1] },
+  ])('freezes exactly the front/back pairings for a $label', async ({ sourceFace, url, backName, ids, backImages }) => {
     function part(name, collectorNumber, scryfallId, backId) {
-      const backName = 'Brisela, Voice of Nightmares (meld half)';
+      const meldBack = { id: backId, resultName: 'Brisela, Voice of Nightmares' };
+      if (sourceFace === 'meld_result') meldBack.sourceFace = sourceFace;
       return { displayName: name, collectorNumber, scryfallId, setCode: 'inr', quantity: 1, isDFC: true,
-        artSource: 'scryfall', layout: 'meld', meldBack: { id: backId, resultName: 'Brisela, Voice of Nightmares' },
-        imageUrls: { front: 'https://cards.scryfall.io/example.png', back: scryfallMeldBackUrl(backId) },
+        artSource: 'scryfall', layout: 'meld', meldBack,
+        imageUrls: { front: 'https://cards.scryfall.io/example.png', back: url(backId) },
         faceNames: [name, backName], faces: [
           { face: 'front', source: 'scryfall', identifier: scryfallId, status: 'ready' },
-          { face: 'back', source: 'scryfall', sourceFace: 'meld_back', identifier: backId, status: 'ready' },
+          { face: 'back', source: 'scryfall', sourceFace, identifier: backId, status: 'ready' },
         ] };
     }
     const parts = [
-      part('Gisela, the Broken Blade', '24', '04506bad-3856-4184-8dda-941ded60f41a', '130c9fd0-22e2-434a-afc9-0890ce7b368c'),
-      part('Bruna, the Fading Light', '14', '6fccdb60-5fce-4a6e-a709-b986f9a4b653', '5353eb15-86a9-42fb-87e6-10d0b2fda365'),
+      part('Gisela, the Broken Blade', '24', '04506bad-3856-4184-8dda-941ded60f41a', ids[0]),
+      part('Bruna, the Fading Light', '14', '6fccdb60-5fce-4a6e-a709-b986f9a4b653', ids[1]),
     ];
     const options = plan({ version: 2, readyToGenerate: true, resolvedCards: parts });
     const wrong = { ...parts[0], faces: parts[1].faces };
     await expect(preparePrintImages({ ...options, resolvedCards: [wrong] }, dir)).rejects.toThrow('meld back was not verified');
+    const wrongFace = sourceFace === 'meld_back' ? 'meld_result' : 'meld_back';
+    const mismatched = { ...parts[0], faces: [parts[0].faces[0], { ...parts[0].faces[1], sourceFace: wrongFace }] };
+    await expect(preparePrintImages({ ...options, resolvedCards: [mismatched] }, dir)).rejects.toThrow('meld back was not verified');
     expect(scryfall.downloadCardImagesWithCache).not.toHaveBeenCalled();
-    scryfall.downloadCardImagesWithCache.mockResolvedValue({ failures: [], images: [
-      '0001_Gisela_1_front.png', '0001_Gisela_2_back.png', '0002_Bruna_1_front.png', '0002_Bruna_2_back.png',
-    ].map((filename, i) => ({ filename, buffer: distinctPng(i) })) });
+    const files = ['0001_Gisela_1_front.png', '0001_Gisela_2_back.png', '0002_Bruna_1_front.png', '0002_Bruna_2_back.png'];
+    const images = [0, backImages[0], 2, backImages[1]];
+    scryfall.downloadCardImagesWithCache.mockResolvedValue({ failures: [], images:
+      files.map((filename, i) => ({ filename, buffer: distinctPng(images[i]) })) });
     const copies = await preparePrintImages(options, dir);
     expect(copies).toHaveLength(2);
     for (const [i, copy] of copies.entries()) {
       expect(copy.front.identifier).toBe(parts[i].scryfallId);
-      expect(copy.back).toMatchObject({ face: 'back', identifier: parts[i].meldBack.id, sourceFace: 'meld_back' });
-      expect(readFileSync(copy.back.path)).toEqual(distinctPng(2 * i + 1));
+      expect(copy.back).toMatchObject({ face: 'back', name: backName, identifier: ids[i], sourceFace });
+      expect(readFileSync(copy.back.path)).toEqual(distinctPng(backImages[i]));
     }
-    expect(readdirSync(join(dir, 'images'))).toHaveLength(4);
+    expect(readdirSync(join(dir, 'images'))).toHaveLength(new Set(images).size);
   });
   it('freezes selected MPC IDs and pairs every physical DFC copy without searching or fallback', async () => {
     const { value } = await settle(preparePrintImages(plan(), dir));
@@ -336,18 +346,20 @@ describe('frozen artwork for an alternate layout', () => {
     expect(readFileSync(restored[0].back.path)).toEqual(originalBack);
     expect(readdirSync(join(original, 'images'))).toEqual([copies[0].front.sha256 + '.png']);
   });
-  it('recovers a missing meld back only from its frozen card-back ID with matching file bytes', async () => {
+  it.each([
+    ['meld_back', '5353eb15-86a9-42fb-87e6-10d0b2fda365', scryfallMeldBackUrl],
+    ['meld_result', '7e926e19-553c-470a-afde-358541af5caa', scryfallMeldResultUrl],
+  ])('recovers a missing %s only from its frozen ID with matching bytes', async (sourceFace, backId, url) => {
     const { row, original, cache, copyDir } = fixture();
     const manifest = JSON.parse(row.manifest_json);
-    const backId = '5353eb15-86a9-42fb-87e6-10d0b2fda365';
-    for (const copy of manifest.copies) Object.assign(copy.back, { sourceFace: 'meld_back', identifier: backId });
+    for (const copy of manifest.copies) Object.assign(copy.back, { sourceFace, identifier: backId });
     row.manifest_json = JSON.stringify(manifest);
     row.manifest_sha256 = digest(row.manifest_json);
     rmSync(join(original, manifest.copies[0].back.fileName));
     fetch.mockImplementation(async () => new Response(distinctPng(3), { headers: { 'Content-Type': 'image/png' } }));
     const { failures } = await inspectFrozenPrintArtwork(row, original, cache);
     expect(failures).toEqual([expect.objectContaining({ face: 'back', quantity: 2, reason: expect.stringContaining('different artwork bytes') })]);
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(scryfallMeldBackUrl(backId), expect.objectContaining({ redirect: 'error' }));
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(url(backId), expect.objectContaining({ redirect: 'error' }));
     fetch.mockImplementation(async () => new Response(originalBack, { headers: { 'Content-Type': 'image/png' } }));
     const restored = await prepareFrozenPrintImages(row, original, cache, copyDir);
     expect(restored[0].back).toMatchObject(manifest.copies[0].back);

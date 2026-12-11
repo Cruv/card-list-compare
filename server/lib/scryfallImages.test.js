@@ -192,32 +192,34 @@ describe('Scryfall lookup completeness', () => {
     image_uris: { png: `https://images.test/${part.number}.png` }, ...changes });
   const meldRequest = (part, quantity = 1) => card({ displayName: part.name, setCode: 'inr', collectorNumber: part.number, quantity });
 
-  it('resolves the two printed INR halves by their exact back design, independent of input and relationship order', async () => {
+  it('resolves the same complete INR result for either component and preserves each requested front and quantity', async () => {
     metadata([meldPrinting(gisela), meldPrinting(bruna)]);
     const { value } = await settle(fetchCardImageUrls([meldRequest(bruna), meldRequest(gisela, 2)], { resolveMeld: true }));
     for (const [i, part] of [bruna, gisela].entries()) {
-      const path = `${part.back[0]}/${part.back[1]}/${part.back}`;
+      const path = `front/7/e/${brisela.id}`;
       expect(value[i]).toMatchObject({ isDFC: true, scryfallId: part.id, quantity: i + 1,
-        meldBack: { id: part.back, resultName: brisela.name }, faceNames: [part.name, `${brisela.name} (meld half)`],
-        imageUrls: { front: `https://images.test/${part.number}.png`, back: `https://backs.scryfall.io/png/${path}.png` },
-        thumbnailUrls: { back: `https://backs.scryfall.io/normal/${path}.jpg` } });
+        meldBack: { id: brisela.id, resultName: brisela.name, sourceFace: 'meld_result' }, faceNames: [part.name, `${brisela.name} (full meld result)`],
+        imageUrls: { front: `https://images.test/${part.number}.png`, back: `https://cards.scryfall.io/png/${path}.png` },
+        thumbnailUrls: { back: `https://cards.scryfall.io/normal/${path}.jpg` } });
     }
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it('uses the selected treatment’s back when the related-parts list links to another treatment of the same card', async () => {
+  it('follows the selected treatment’s result even when its component relationship refers to the main printing', async () => {
     const alternateId = 'a1111111-1111-4111-8111-111111111111';
-    const alternateBack = 'b2222222-2222-4222-8222-222222222222';
-    metadata([meldPrinting(gisela, { id: alternateId, card_back_id: alternateBack })]);
+    const alternateResultId = '5a7a212e-e0b6-4f12-a95c-173cae023f93';
+    const parts = meldParts.map(part => part.component === 'meld_result' ? { ...part, id: alternateResultId } : part);
+    metadata([meldPrinting(gisela, { id: alternateId, card_back_id: undefined, all_parts: parts })]);
     const { value } = await settle(fetchCardImageUrls([{ ...meldRequest(gisela), requestedScryfallId: alternateId }], { resolveMeld: true }));
-    expect(value[0]).toMatchObject({ scryfallId: alternateId, meldBack: { id: alternateBack }, isDFC: true });
+    expect(value[0]).toMatchObject({ scryfallId: alternateId, meldBack: { id: alternateResultId }, isDFC: true });
   });
 
   it.each([
     ['combined result', brisela, {}, 'individual front cards'],
-    ['ordinary card back', bruna, { card_back_id: brisela.back }, 'no verified meld half'],
-    ['missing card back', gisela, { card_back_id: undefined }, 'no verified meld half'],
-    ['malformed card back', gisela, { card_back_id: '../other' }, 'no verified meld half'],
+    ['missing result', gisela, { all_parts: [meldParts[2]] }, 'could not confirm the meld result'],
+    ['malformed result', gisela, { all_parts: [meldParts[2], { ...meldParts[1], id: '../other' }] }, 'could not confirm the meld result'],
+    ['self-referential result', gisela, { all_parts: [meldParts[2], { ...meldParts[1], id: gisela.id.toUpperCase() }] }, 'individual front cards'],
+    ['result points to the partner front', gisela, { all_parts: [meldParts[0], { ...meldParts[1], id: bruna.id }, meldParts[2]] }, 'could not confirm the meld result'],
     ['digital-only card', gisela, { games: ['arena'] }, 'another paper printing'],
     ['unidentified part', gisela, { all_parts: [meldParts[1]] }, 'could not confirm the meld result'],
     ['ambiguous result', gisela, { all_parts: [...meldParts, { ...meldParts[1], name: 'Other result' }] }, 'could not confirm the meld result'],
@@ -384,7 +386,22 @@ describe('physical image and face completeness', () => {
     expect(fetch.mock.calls[0][0]).toBe(selected.imageUrls.front);
     expect(cache.cacheImage).not.toHaveBeenCalled();
   });
-  it('fetches the chosen physical meld half independently of the old printing cache', async () => {
+  it('reuses one complete result image across different fronts and bypasses the old set/collector cache', async () => {
+    cache.getCachedImage.mockReturnValue(PNG);
+    fetch.mockImplementation(async () => image());
+    const id = '7e926e19-553c-470a-afde-358541af5caa';
+    const back = `https://cards.scryfall.io/png/front/7/e/${id}.png`;
+    const parts = ['04506bad-3856-4184-8dda-941ded60f41a', '6fccdb60-5fce-4a6e-a709-b986f9a4b653'].map((scryfallId, i) =>
+      resolved({ layout: 'meld', quantity: i + 1, isDFC: true, scryfallId,
+        meldBack: { id, resultName: 'Brisela, Voice of Nightmares', sourceFace: 'meld_result' },
+        imageUrls: { front: `https://cards.scryfall.io/part-${i}.png`, back } }));
+    const { value } = await settle(downloadCardImagesWithCache(parts));
+    expect(value).toMatchObject({ failures: [], downloadedImages: 6, cachedImages: 3 });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([parts[0].imageUrls.front, back, parts[1].imageUrls.front]);
+    expect(fetch.mock.calls[1][1].redirect).toBe('error');
+    expect(cache.getCachedImage).not.toHaveBeenCalled();
+  });
+  it('fetches a legacy pending job’s physical half independently of the old printing cache', async () => {
     cache.getCachedImage.mockReturnValue(PNG);
     fetch.mockImplementation(async () => image());
     const id = '130c9fd0-22e2-434a-afc9-0890ce7b368c';

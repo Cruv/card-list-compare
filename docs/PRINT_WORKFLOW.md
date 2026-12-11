@@ -104,11 +104,13 @@ copies and how many sheets print front-only or need a flip. Missing faces or unr
 **Generate PDFs** or, for an authorized household
 account, **Generate & print**. Ready PDFs can also be queued later.
 
-For meld cards, add the individual fronts to the list. Each copy gets its printing’s own
-back half, even when its partner is absent. For example, Gisela (INR 24) carries the
-top of Brisela and Bruna (INR 14) carries the bottom. Review both sides under **Pick art**.
-If a printing lacks an identifiable meld back, pick another printing. In a saved MPC
-batch, **Pick art** lets you use a Scryfall printing for just the meld card.
+For meld cards, add the individual fronts in the quantities you want. Gisela (INR 24) and
+Bruna (INR 14) each print with the complete Brisela on the reverse, fitted to one card.
+When they meld, turn them over and stack the two cards with Brisela showing. Either
+front can also print on its own. **Pick art** previews the result linked to that printing
+and lets you select Scryfall artwork for a meld card in a saved MPC list.
+Saved v2.76.0 batches keep their original half backs when regenerated. Start a new
+print review for full-result backs.
 
 In print review, choose standard **US Letter**, one of the two **Crowned A4** portrait
 presets, or the **Dahle 550 + 63×88 R3 Punch** preset in A4 or US Letter. You can

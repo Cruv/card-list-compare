@@ -3,7 +3,7 @@ import { mkdir, open, realpath, writeFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fetchCardImageUrls, downloadCardImagesWithCache, fetchFrozenScryfallImage, fetchScryfallMeldBack, ImageCompletenessError } from './scryfallImages.js';
-import { scryfallMeldBackUrl } from '../../src/lib/printMeld.js';
+import { scryfallMeldBackUrl, scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
 import { imageFormat, MAX_IMAGE_BYTES } from './imageValidation.js';
 import { MAX_PRINT_SOURCE_BYTES } from './printQueueLimits.js';
 import { sha256, printError, savedPrintArt, isResolvedMeldPart, MAX_PRINT_COPIES } from './printQueuePlan.js';
@@ -65,12 +65,14 @@ export async function preparePrintImages(plan, jobDir, onProgress, signal) {
     throw printError('Reviewed artwork is incomplete. Review a fresh print plan.');
   }
   const cardSource = card => card.artSource || card.faces?.[0]?.source || plan.artSource;
-  // Only a reviewed physical meld part identifies which back to place on this copy.
-  // Older queued plans cannot infer that identity from a combined result name.
+  // New reviews select the full result. A queued v2.76.0 job still owns its original half.
   for (const card of resolved.filter(card => card.layout === 'meld')) {
+    const front = card.faces?.find(face => face.face === 'front');
     const back = card.faces?.find(face => face.face === 'back');
-    if (!(plan.version >= 2 && isResolvedMeldPart(card) && cardSource(card) === 'scryfall'
-      && back?.source === 'scryfall' && back.sourceFace === 'meld_back' && back.identifier === card.meldBack.id)) {
+    const sourceFace = card.meldBack?.sourceFace ?? 'meld_back';
+    if (!(plan.version >= 2 && isResolvedMeldPart(card, sourceFace) && cardSource(card) === 'scryfall'
+      && front?.source === 'scryfall' && front.identifier === card.scryfallId
+      && back?.source === 'scryfall' && back.sourceFace === sourceFace && back.identifier === card.meldBack.id)) {
       throw printError('The meld back was not verified for this physical printing. Review a fresh print plan.');
     }
   }
@@ -132,7 +134,7 @@ export async function preparePrintImages(plan, jobDir, onProgress, signal) {
           front: { ...storeImage(front, 'scryfall', frontIdentifier, 'front'), ...(pairedFrontName ? { name: pairedFrontName } : {}) },
           ...(card.isDFC ? { back: {
             ...storeImage(back, 'scryfall', meldBack?.id ?? pairedBack?.identifier ?? frontIdentifier, 'back'),
-            ...(meldBack ? { sourceFace: 'meld_back', name: card.faceNames[1] } : {}),
+            ...(meldBack ? { sourceFace: meldBack.sourceFace ?? 'meld_back', name: card.faceNames[1] } : {}),
             ...(pairedBack ? { sourceFace: pairedBack.sourceFace, name: pairedBack.name, setCode: pairedBack.setCode,
               collectorNumber: pairedBack.collectorNumber } : {}),
           } } : {}),
@@ -206,6 +208,7 @@ function validFrozenFace(image, face) {
   if (image.sourceFace === undefined) return true;
   if (face !== 'back' || image.source !== 'scryfall') return false;
   if (image.sourceFace === 'meld_back') return !!scryfallMeldBackUrl(image.identifier);
+  if (image.sourceFace === 'meld_result') return !!scryfallMeldResultUrl(image.identifier);
   return image.sourceFace === 'front' && PRINTING_ID.test(image.identifier)
     && [image.name, image.setCode, image.collectorNumber].every(value => typeof value === 'string' && value.length);
 }
@@ -254,6 +257,7 @@ async function recoverFrozenImage(copy, image, resolvedCards, lookup, signal) {
   if (image.source === 'saved-mpc') return mpcImage(image.identifier, signal);
   if (image.source !== 'scryfall') throw new Error('no supported frozen artwork source');
   if (image.sourceFace === 'meld_back') return fetchScryfallMeldBack(image.identifier, signal);
+  if (image.sourceFace === 'meld_result') return fetchFrozenScryfallImage(scryfallMeldResultUrl(image.identifier), signal);
   const id = PRINTING_ID.test(image.identifier) ? image.identifier.toLowerCase() : null;
   const pairedBack = image.sourceFace === 'front';
   const providerFace = pairedBack ? 'front' : image.face;

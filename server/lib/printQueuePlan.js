@@ -5,7 +5,7 @@ import { printCardKey, isBasicLand } from '../../src/lib/printSelection.js';
 import { normalizeCardName, normalizedName } from '../../src/lib/cardIdentity.js';
 import { get } from '../db.js';
 import { fetchCardImageUrls } from './scryfallImages.js';
-import { scryfallMeldBackUrl } from '../../src/lib/printMeld.js';
+import { scryfallMeldBackUrl, scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
 import { dahleGuideOptions, foilProfileOptions, newPrintPaperSelection, printPaperSelection } from './printPaper.js';
 import { DOUBLE_FACED_FIRST } from './printWorkflow.js';
 
@@ -395,10 +395,12 @@ function applyTokenFacePreference(card, requirePrintedLocator, resolvedBack) {
     thumbnailUrls: { front: thumbnail, back: thumbnail } };
 }
 
-/** Each physical meld part has its own pre-oriented back scan on Scryfall. */
-export function isResolvedMeldPart(card) {
+/** New reviews require the whole result. An existing job can still specify its reviewed half. */
+export function isResolvedMeldPart(card, sourceFace = 'meld_result') {
   const back = card.meldBack;
-  const backUrl = scryfallMeldBackUrl(back?.id);
+  if (!back || sourceFace !== (back.sourceFace ?? 'meld_back')) return false;
+  const backUrl = sourceFace === 'meld_result' ? scryfallMeldResultUrl(back.id)
+    : sourceFace === 'meld_back' ? scryfallMeldBackUrl(back.id) : null;
   return card.layout === 'meld' && card.isDFC === true && card.faceNames?.length === 2
     && SCRYFALL_PRINTING_ID.test(card.scryfallId) && !!backUrl && back.id.toLowerCase() !== card.scryfallId.toLowerCase()
     && typeof back.resultName === 'string' && !!back.resultName.trim() && card.imageUrls?.back === backUrl;
@@ -441,7 +443,7 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
     const meldBack = meld && isResolvedMeldPart(card) ? card.meldBack : null;
     const unsupported = meld && !meldBack
       ? card.lookupFailures?.find(item => item.face === 'back' || item.face === 'card')?.reason
-        || 'The printed meld back could not be verified. Choose another printing with Pick art.'
+        || 'The full meld result could not be verified. Choose another printing with Pick art.'
       : card.isDFC && card.faceNames?.length !== 2 ? 'This multi-sided layout is not supported for printing' : null;
     // MPC provides its own pixels, but still requires a resolved physical layout.
     const lookupFailures = (card.lookupFailures || []).filter(item => artSource === 'scryfall' || item.face === 'card');
@@ -451,7 +453,7 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
     const faces = (card.isDFC ? ['front', 'back'] : ['front']).map(face => {
       const name = card.faceNames?.[face === 'front' ? 0 : 1] || (face === 'front' ? card.displayName : 'Unknown back face');
       const meldReverse = meld && face === 'back';
-      // A saved image keyed by the result name cannot identify either physical half.
+      // A saved MPC choice does not identify the selected printing's linked Scryfall result.
       const art = artSource === 'saved-mpc' && !meldReverse ? savedPrintArt(inputs.savedArtwork, card, face) : null;
       const customBack = face === 'back' ? card.tokenBack : null;
       const backLocator = customBack ? JSON.parse(customBack.selectionKey) : null;
@@ -460,7 +462,7 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
       const selected = artSource === 'saved-mpc' ? /^[a-zA-Z0-9_-]{10,120}$/.test(identifier || '') : !!card.imageUrls?.[face];
       const faceError = lookupFailures.find(item => item.face === face)?.reason;
       const layoutError = meld && card.isDFC && face === 'front' ? null : unsupported;
-      const meldArtError = meldReverse && artSource === 'saved-mpc' ? 'Use Pick art to select a Scryfall printing with its matching meld back.' : null;
+      const meldArtError = meldReverse && artSource === 'saved-mpc' ? 'Use Pick art to select a Scryfall printing with the full meld result.' : null;
       const error = !identityKnown ? errors[0] : layoutError || meldArtError || (customBack && faceError) || (!selected
         ? artSource === 'saved-mpc' ? `No saved ${face} artwork selection for ${name}` : `No ${face} image URL available`
         : faceError || null);
@@ -468,7 +470,7 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
       return { face, name, source: artSource, identifier,
         thumbnailUrl: selected ? artSource === 'saved-mpc' ? `/api/mpc/thumbnail/${identifier}` : card.thumbnailUrls?.[face] || card.imageUrls?.[face] : null,
         sourceName: art?.sourceName || null, extension: art?.extension || null,
-        ...(meldReverse && artSource === 'scryfall' && meldBack ? { sourceFace: 'meld_back' } : {}),
+        ...(meldReverse && artSource === 'scryfall' && meldBack ? { sourceFace: meldBack.sourceFace } : {}),
         ...(backLocator ? { sourceFace: 'front', setCode: resolvedBack?.setCode || backLocator[1],
           collectorNumber: resolvedBack?.collectorNumber || backLocator[2] } : {}),
         status: error ? selected ? 'error' : 'missing' : 'ready', error };

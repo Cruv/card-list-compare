@@ -139,11 +139,15 @@ def image_metadata(image, data):
             "mode": image.mode, "hasIccProfile": bool(image.info.get("icc_profile"))}
 
 
-def image_copy(source, destination):
+def image_copy(source, destination, *, meld_result=False):
     data = verified_image(source)
     with Image.open(io.BytesIO(data)) as image:
         image.load()  # Detect incomplete JPEG pixel data before calling upstream.
         metadata = image_metadata(image, data)
+        if meld_result:
+            artwork, _ = opaque_artwork(image)
+            fit_meld_result(artwork, upstream=True).save(destination.with_suffix(".png"), "PNG")
+            return metadata
         extension = ".jpg" if image.format == "JPEG" else ".png"
     destination.with_suffix(extension).write_bytes(data)
     return metadata
@@ -376,6 +380,27 @@ def opaque_artwork(image):
     return rgb, alpha
 
 
+def fit_meld_result(artwork, *, upstream=False):
+    """Center the entire result in the trim and continue its edge colors into any margin."""
+    import numpy as np
+
+    trim_mm = DAHLE_GEOMETRY["trim"]
+    pixels_per_mm = min(600 / 25.4, max(artwork.width / trim_mm[0], artwork.height / trim_mm[1]))
+    trim = tuple(max(1, round(mm * pixels_per_mm)) for mm in trim_mm)
+    artwork.thumbnail(trim, Image.Resampling.LANCZOS)
+    target = trim
+    if upstream:
+        # The upstream recipe crops 1 mm on every edge before scaling to trim.
+        # Put expendable pixels there so even the outermost printed text survives.
+        target = tuple(math.ceil(px / (1 - 2 / mm)) for px, mm in zip(trim, trim_mm))
+    extra_x, extra_y = target[0] - artwork.width, target[1] - artwork.height
+    if not (extra_x or extra_y):
+        return artwork
+    left, top = extra_x // 2, extra_y // 2
+    return Image.fromarray(np.pad(np.asarray(artwork), ((top, extra_y - top), (left, extra_x - left), (0, 0)),
+                                  mode="edge"))
+
+
 def color_luminance(color):
     red, green, blue = color
     return (54 * red + 183 * green + 19 * blue) / 256
@@ -460,12 +485,14 @@ def compensate_foil(artwork, profile):
     return corrected
 
 
-def dahle_face(path, source, output_bleed, *, foil_profile=None):
+def dahle_face(path, source, output_bleed, *, foil_profile=None, meld_result=False):
     data = verified_image(path)
     with Image.open(io.BytesIO(data)) as image:
         metadata = image_metadata(image, data)
-        source_bleed = dahle_source_bleed(image.size, source)
+        source_bleed = 0 if meld_result else dahle_source_bleed(image.size, source)
         artwork, opacity = opaque_artwork(image)
+        if meld_result:
+            artwork = fit_meld_result(artwork)
     metadata["sourceBleedMm"] = source_bleed
     trim_width, trim_height = DAHLE_GEOMETRY["trim"]
     # A single scale anchors the center and protects proportions when source
@@ -475,7 +502,7 @@ def dahle_face(path, source, output_bleed, *, foil_profile=None):
     extra_bleed = output_bleed - source_bleed
     # A provider scan can have a one-pixel fringe. Preserve saved artwork
     # and low-resolution scans, where a single pixel covers more paper.
-    if extra_bleed > 0 and source == "scryfall" and source_bleed == 0 and mm_per_pixel <= 0.15:
+    if extra_bleed > 0 and source == "scryfall" and not meld_result and source_bleed == 0 and mm_per_pixel <= 0.15:
         repair_scan_fringe(artwork, opacity)
     if foil_profile is not None:
         artwork = compensate_foil(artwork, foil_profile)
@@ -570,7 +597,8 @@ def generate_dahle_sheet(cards, output, recipe, double_faced, alignment_marks=Fa
                 continue
             try:
                 artwork, metadata[slot][face], (image_width, image_height) = dahle_face(
-                    path, card.get(f"{face}Source"), bleed, foil_profile=face_profile)
+                    path, card.get(f"{face}Source"), bleed, foil_profile=face_profile,
+                    meld_result=face == "back" and card.get("backSourceFace") == "meld_result")
             except ValueError as error:
                 raise ValueError(f"Dahle artwork for {card.get('displayName') or card['id']} ({face}): {error}") from None
             row, column = divmod(slot, columns)
@@ -669,7 +697,8 @@ def generate_upstream_sheet(request, recipe, output, registration_marks):
     for index, card in enumerate(cards):
         item = {"id": card["id"], "front": image_copy(card["frontPath"], directory / "front" / f"{index:04d}")}
         if card.get("backPath"):
-            item["back"] = image_copy(card["backPath"], directory / "double_sided" / f"{index:04d}")
+            item["back"] = image_copy(card["backPath"], directory / "double_sided" / f"{index:04d}",
+                                      meld_result=card.get("backSourceFace") == "meld_result")
         metadata.append(item)
     command = [sys.executable, "-B", str(Path(__file__).resolve()), "upstream", str(source)]
     if not registration_marks:

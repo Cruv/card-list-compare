@@ -17,16 +17,16 @@ describe('print artwork choices', () => {
     expect(printingChoice(dfc, oracle)).toBeNull();
     expect(printingChoice({ ...dfc, card_faces: [dfc.card_faces[0]] }, oracle)).toBeNull();
   });
-  it('offers the selected meld half and skips printings without a physical half', () => {
-    const backId = '130c9fd0-22e2-434a-afc9-0890ce7b368c';
-    const part = { ...single, name: 'Gisela, the Broken Blade', layout: 'meld', games: ['paper'], card_back_id: backId,
+  it('previews the entire linked meld result, including printings with an ordinary physical back', () => {
+    const resultId = '7e926e19-553c-470a-afde-358541af5caa';
+    const part = { ...single, name: 'Gisela, the Broken Blade', layout: 'meld', games: ['paper'], card_back_id: '0aeebaf5-8c7d-4636-9e82-8c27447861f7',
       all_parts: [{ component: 'meld_part', name: 'Gisela, the Broken Blade', id },
-        { component: 'meld_result', name: 'Brisela, Voice of Nightmares', id: '7e926e19-553c-470a-afde-358541af5caa' }] };
+        { component: 'meld_result', name: 'Brisela, Voice of Nightmares', id: resultId }] };
     expect(printingChoice(part, oracle).faces).toEqual([
       { face: 'front', name: part.name, url: image.normal },
-      { face: 'back', name: 'Brisela, Voice of Nightmares (meld half)', url: `https://backs.scryfall.io/normal/1/3/${backId}.jpg` },
+      { face: 'back', name: 'Brisela, Voice of Nightmares (full meld result)', url: `https://cards.scryfall.io/normal/front/7/e/${resultId}.jpg` },
     ]);
-    expect(printingChoice({ ...part, card_back_id: '0aeebaf5-8c7d-4636-9e82-8c27447861f7' }, oracle)).toBeNull();
+    expect(printingChoice({ ...part, all_parts: [part.all_parts[0]] }, oracle)).toBeNull();
     expect(printingChoice({ ...part, name: 'Brisela, Voice of Nightmares' }, oracle)).toBeNull();
   });
   it('does not offer wrong-card, invalid-ID, digital or untrusted preview choices', () => {

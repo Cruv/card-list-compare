@@ -31,9 +31,9 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.76.0';
+const APP_VERSION = '2.76.1';
 const WHATS_NEW = [
-  'Print meld cards with their matching back halves',
+  'Print the complete meld result on the back of each component',
 ];
 
 function getResetToken() {

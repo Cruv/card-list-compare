@@ -269,9 +269,11 @@ describe('PDF adapter publication', () => {
     const cards = [{ id: 'ordinary', frontPath: '/ordinary.png' }, ...Array.from({ length: count }, (_, i) => ({
       id: `copy-${i}`, frontPath: `/front-${i}.png`, backPath: `/back-${i}.png`,
     }))];
+    cards[1].backSourceFace = 'meld_result';
     const onProgress = vi.fn();
     const result = await createPrintGenerator({ runtime, run }).generate({ cards, outputDir: directory, batchLabel: 'CLC 1234abcd',
       requesterName: 'Dénny', batchName: 'Friday proxies', onProgress, paperSize, printPreset });
+    expect(requests.flatMap(request => request.cards)).toEqual(cards);
     const presets = [CROWNED_A4_RECIPE, CROWNED_A4_LANDSCAPE_RECIPE, CROWNED_A4_PORTRAIT_SIX_RECIPE];
     const recipe = presets.find(preset => preset.printPreset === printPreset) || PRINT_RECIPES[paperSize ?? 'letter'];
     expect(result.recipe).toBe(recipe);
