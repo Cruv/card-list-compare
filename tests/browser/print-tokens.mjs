@@ -65,6 +65,11 @@ try {
         if (url.origin !== origin) return route.abort();
         if (!url.pathname.startsWith('/api/')) return route.continue();
         const send = (json, status = 200) => route.fulfill({ status, json });
+        if (request.method() !== 'GET') {
+          assert.equal(request.method(), 'POST');
+          assert.ok([planPath, scope, '/api/scryfall/cards/collection'].includes(url.pathname),
+            `Unexpected mutation to a snapshot, saved batch or receipt: ${url.pathname}`);
+        }
         if (url.pathname === '/api/auth/me') return send({ user: { id: 41, username: 'Token fixture' } });
         if (url.pathname === '/api/decks/12') return send({ deck });
         if (url.pathname === '/api/decks/12/snapshots') return send({ snapshots: [snapshot, priorSnapshot] });
@@ -124,6 +129,7 @@ try {
         if (url.pathname === scope && request.method() === 'POST') {
           const body = request.postDataJSON();
           createRequests.push(body);
+          if (job) return send({ job, isExisting: true });
           job = { ...body, id: jobId, deckName: 'Tokens batch fixture', state: 'ready', totalCopies: 1, target: { id: snapshot.id },
             manifestSha256: 'b'.repeat(64), createdAt: '2026-11-19T03:00:00Z', updatedAt: '2026-11-19T03:00:00Z', artifacts: [] };
           if (tracked && createRequests.length === 1) return route.abort('failed');
@@ -141,6 +147,16 @@ try {
         const review = page.getByRole('region', { name: 'Print list review' });
         await page.getByRole('button', { name: 'Review print list', exact: true }).click();
         await review.getByRole('button', { name: `Remove 1 suggested copy of ${creatorName}` }).click();
+        const remove = review.getByRole('button', { name: `Remove 1 suggested copy of ${creatorName}` });
+        assert.ok(await remove.isDisabled());
+        const sections = page.getByRole('navigation', { name: 'Deck sections' });
+        await sections.getByRole('button', { name: 'Cards', exact: true }).click();
+        await sections.getByRole('button', { name: 'Print', exact: true }).click();
+        await page.getByRole('button', { name: 'Review print list', exact: true }).click();
+        await remove.waitFor();
+        assert.ok(await remove.isEnabled());
+        assert.deepEqual(planRequests.at(-1).excludedCards, []);
+        await remove.click();
         await review.getByRole('button', { name: 'Edit source list' }).click();
         await mode.selectOption('tokens');
         await page.getByRole('checkbox', { name: 'Find tokens from sideboard cards too' }).check();
@@ -235,7 +251,10 @@ try {
         assert.equal(await page.getByRole('checkbox', { name: 'Exclude basic lands' }).isChecked(), true);
         await page.getByRole('button', { name: 'Review print list', exact: true }).click();
         assert.equal(await review.getByRole('checkbox', { name: 'Include Cameo registration marks' }).isChecked(), true);
-        console.log('Tracked Chrome paired Treasure and Vampire on one card, swapped sides, picked a Clue back after search, and retried that exact pair without a deck confirmation action.');
+        await page.getByRole('button', { name: /^Batches/ }).click();
+        await current.getByRole('heading', { name: 'Tokens batch fixture' }).waitFor();
+        assert.equal(createRequests.length, 2);
+        console.log('Tracked Chrome cleared the previous exclusion when reopening deck Print, paired Treasure and Vampire on one card, swapped sides, picked a Clue back after search, and retried that exact pair without a deck confirmation action.');
       } else {
         const open = page.getByRole('button', { name: 'Add tokens', exact: true });
         await open.click();

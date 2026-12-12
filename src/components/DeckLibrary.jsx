@@ -11,7 +11,7 @@ import {
 } from '../lib/api';
 import DeckGridCard from './DeckGridCard';
 import useRemoteRead from '../hooks/useRemoteRead';
-import useDeckArtwork, { deckCommanders } from '../hooks/useDeckArtwork';
+import useDeckArtwork from '../hooks/useDeckArtwork';
 import Icon from './Icon';
 import Skeleton from './Skeleton';
 import AddDecksDialog from './AddDecksDialog';
@@ -479,7 +479,7 @@ function DeckTrackerSettings({ confirm, refreshKey, onAddDecks }) {
                       <DeckGridCard
                         key={deck.id}
                         deck={deck}
-                        imageUri={coverFor(deckCommanders(deck)[0])}
+                        imageUri={coverFor(deck)}
                         bulkMode={bulkMode}
                         isSelected={selectedDecks.has(deck.id)}
                         onToggleSelect={toggleDeckSelection}

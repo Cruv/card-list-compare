@@ -1,9 +1,10 @@
 /**
  * Persistent disk cache for Scryfall card images.
- * Images cached by set+collector key, shared across all users and decks.
+ * Reviewed faces use their frozen provider identity and URL. Legacy downloads use printing or name keys.
  * LRU eviction enforced by configurable size cap (admin setting: max_image_cache_mb).
  */
 
+import { createHash } from 'node:crypto';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync, utimesSync } from 'fs';
@@ -58,77 +59,55 @@ export function buildNameCacheKey(name, face) {
   return `_name_${safe}${suffix}.png`;
 }
 
-/**
- * Get a cached image from disk.
- * @returns {Buffer|null}
- */
+function readImage(key, maxBytes) {
+  if (!key) return null;
+  const filePath = join(CACHE_DIR, key);
+  if (!existsSync(filePath)) return null;
+  try {
+    if (statSync(filePath).size > Math.min(maxBytes, MAX_IMAGE_BYTES)) return null;
+    const now = new Date();
+    utimesSync(filePath, now, now);
+    return readFileSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+function writeImage(key, buffer) {
+  if (!key) return null;
+  try {
+    writeFileSync(join(CACHE_DIR, key), buffer);
+    return key;
+  } catch (err) {
+    console.error('Image cache write error:', err.message);
+    return null;
+  }
+}
+
 export function getCachedImage(set, collector, face, maxBytes = MAX_IMAGE_BYTES) {
-  const key = buildCacheKey(set, collector, face);
-  if (!key) return null;
-
-  const filePath = join(CACHE_DIR, key);
-  if (!existsSync(filePath)) return null;
-
-  try {
-    if (statSync(filePath).size > Math.min(maxBytes, MAX_IMAGE_BYTES)) return null;
-    // Touch mtime for LRU tracking
-    const now = new Date();
-    utimesSync(filePath, now, now);
-    return readFileSync(filePath);
-  } catch {
-    return null;
-  }
+  return readImage(buildCacheKey(set, collector, face), maxBytes);
 }
-
-/**
- * Get a cached image by name (fallback for cards without set/collector).
- * @returns {Buffer|null}
- */
-export function getCachedImageByName(name, face, maxBytes = MAX_IMAGE_BYTES) {
-  const key = buildNameCacheKey(name, face);
-  const filePath = join(CACHE_DIR, key);
-  if (!existsSync(filePath)) return null;
-
-  try {
-    if (statSync(filePath).size > Math.min(maxBytes, MAX_IMAGE_BYTES)) return null;
-    const now = new Date();
-    utimesSync(filePath, now, now);
-    return readFileSync(filePath);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Write an image to the disk cache.
- * @returns {string} the cache key used
- */
 export function cacheImage(set, collector, face, buffer) {
-  const key = buildCacheKey(set, collector, face);
-  if (!key) return null;
-
-  try {
-    writeFileSync(join(CACHE_DIR, key), buffer);
-    return key;
-  } catch (err) {
-    console.error('Image cache write error:', err.message);
-    return null;
-  }
+  return writeImage(buildCacheKey(set, collector, face), buffer);
 }
 
-/**
- * Write an image to cache using name-based key (fallback).
- * @returns {string} the cache key used
- */
+export function getCachedImageByName(name, face, maxBytes = MAX_IMAGE_BYTES) {
+  return readImage(buildNameCacheKey(name, face), maxBytes);
+}
 export function cacheImageByName(name, face, buffer) {
-  const key = buildNameCacheKey(name, face);
-  try {
-    writeFileSync(join(CACHE_DIR, key), buffer);
-    return key;
-  } catch (err) {
-    console.error('Image cache write error:', err.message);
-    return null;
-  }
+  return writeImage(buildNameCacheKey(name, face), buffer);
+}
+
+// This namespace cannot collide with a legacy set/collector or name key.
+// Keep the .png suffix so existing disk budget, age and LRU policies apply.
+function reviewedImageKey(sourceIdentity) {
+  return `reviewed-v1-${createHash('sha256').update(sourceIdentity).digest('hex')}.png`;
+}
+export function getCachedReviewedImage(sourceIdentity, maxBytes = MAX_IMAGE_BYTES) {
+  return readImage(reviewedImageKey(sourceIdentity), maxBytes);
+}
+export function cacheReviewedImage(sourceIdentity, buffer) {
+  return writeImage(reviewedImageKey(sourceIdentity), buffer);
 }
 
 /**

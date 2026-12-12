@@ -458,13 +458,16 @@ operations keep their original payload and receipt identity for reconciliation.
 
 ## D11 — Separate provider history from the current digital deck
 
-**Decision (revised 2026-11-21).** Archidekt is authoritative for card additions, removals,
+**Decision (revised 2026-12-12).** Archidekt is authoritative for card additions, removals,
 quantities and deck sections in tracked Archidekt decks. A successful refresh saves a changed
 lineup as latest, including the first difference on legacy decks and previously staged
-Archidekt lineup changes. The update carries forward saved printings and artwork for retained
-copies and uses source printings for newly added copies. An unchanged lineup preserves the
-current digital snapshot, including CLC edits, accepted ManaSync edits and restores of earlier
-lists. Version history keeps the previous list under regular retention rules. Restoring an older
+Archidekt lineup changes. New copies use their source printing. Background checks apply a
+changed Archidekt printing or finish to the corresponding retained copies and preserve local
+printing choices on copies whose upstream printing stayed the same. An explicit **Check for
+updates** or **Refresh all** reapplies the current Archidekt printings to matching copies,
+including printing changes missed by older releases. When only artwork or finish changes,
+CLC updates the affected saved rows in place, preserving local quantities, sections and other
+edits, including accepted ManaSync edits and restores of earlier lists. Version history keeps the previous list under regular retention rules. Restoring an older
 snapshot appends its list as a new digital version and keeps the source baseline and paper marker.
 This supersedes the previous Archidekt rule that staged a changed source when the prior baseline
 was unknown or local work differed.

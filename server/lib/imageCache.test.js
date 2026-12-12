@@ -54,6 +54,10 @@ describe('bounded disk cache reads', () => {
     expect(cache.getCachedImage('m10', '146', null, 4)).toBeNull();
     expect(reads.readFileSync).not.toHaveBeenCalled();
     expect(cache.getCachedImage('m10', '146', null, 5)).toEqual(Buffer.from('bytes'));
+    const reviewed = 'reviewed face fixture';
+    cache.cacheReviewedImage(reviewed, Buffer.from('exact'));
+    expect(cache.getCachedReviewedImage(reviewed, 4)).toBeNull();
     expect(reads.readFileSync).toHaveBeenCalledOnce();
+    expect(cache.getCachedReviewedImage(reviewed, 5)).toEqual(Buffer.from('exact'));
   });
 });

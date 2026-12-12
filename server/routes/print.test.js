@@ -477,6 +477,35 @@ async function seedSavedA4Batch(printPreset) {
   return { id, input: { mode: 'full', ...paper, idempotencyKey, expectedPlanHash: planHash } };
 }
 
+describe('latest printing review', () => {
+  it.each(['full', 'changes'])('rechecks latest artwork for %s and still replays receipts or prints an explicit historical snapshot', async mode => {
+    const addVersion = (collector, date) => db.run('INSERT INTO deck_snapshots (tracked_deck_id, deck_text, created_at) VALUES (1, ?, ?)',
+      [`1 Lightning Bolt (STA) [${collector}]`, date]);
+    addVersion('42', '2026-01-02');
+    const selection = { mode, ...(mode === 'changes' ? { baselineSnapshotId: 1, replacePrintings: true } : {}) };
+    const before = await preview(selection);
+    const submit = body => request('/api/decks/1/print-jobs', { method: 'POST', body });
+    const original = { ...selection, expectedLatestSnapshotId: before.target.id, expectedPlanHash: before.planHash, idempotencyKey: crypto.randomUUID() };
+    const accepted = await submit(original);
+    expect(accepted.status).toBe(202);
+    const originalJob = (await accepted.json()).job;
+    addVersion('105', '2026-01-03');
+
+    const stale = await submit({ ...original, idempotencyKey: crypto.randomUUID() });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error).toMatch(/latest snapshot changed/i);
+    const recovered = await submit(original);
+    expect(recovered.status).toBe(200);
+    expect((await recovered.json()).job.id).toBe(originalJob.id);
+    await queue.processNextPrintJob();
+    const historical = { ...selection, expectedPlanHash: before.planHash, targetSnapshotId: before.target.id, idempotencyKey: crypto.randomUUID() };
+    expect((await submit(historical)).status).toBe(202);
+    const fresh = await preview(selection);
+    expect(fresh.cards[0]).toMatchObject({ setCode: 'STA', collectorNumber: '105' });
+    expect((await submit({ ...original, expectedLatestSnapshotId: fresh.target.id, expectedPlanHash: fresh.planHash, idempotencyKey: crypto.randomUUID() })).status).toBe(202);
+  });
+});
+
 describe('batch paper size', () => {
   const a4 = { supportedRecipeIds: ['household-letter-v6', 'household-a4-v5'], loadedPaperSize: 'a4' };
   const heartbeat = { version: '2.58.0', paused: false, queue: 'EPSON', recipeVerified: true, duplexVerified: true,

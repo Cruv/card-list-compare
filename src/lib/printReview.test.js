@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { batchDetailRefresh, loadPrintCreationIntent, loadStandalonePrintDraft, saveStandaloneDraftReplacement, printArtOverridesAfterSave, printReviewIndexes, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, printPacketBackCountLabel, printReviewReady, printReviewSummary, rejectedPrintCreation, waitingPrintArtifact } from './printReview';
-import { DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, availablePrintFoilProfiles, availablePrintPaperChoices, loadDefaultPrintPaper, newPrintPaperChoice, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, refeedSameShortEdge, selectAvailablePrintPaper } from './printPaper';
+import { batchDetailRefresh, loadPrintCreationIntent, discardLegacyPrintListDrafts, clearResolvedPrintCreationIntent, printArtOverridesAfterSave, printReviewIndexes, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, printPacketBackCountLabel, printReviewReady, printReviewSummary, rejectedPrintCreation, waitingPrintArtifact } from './printReview';
+import { DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, availablePrintFoilProfiles, availablePrintPaperChoices, loadDefaultPrintPaper, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, refeedSameShortEdge, selectAvailablePrintPaper } from './printPaper';
 import { manaPoolLink, shoppingText } from './manasync';
 
 const face = (side, source = 'scryfall') => ({ face: side, source, identifier: `selected-${side}`, status: 'ready' });
@@ -145,6 +145,16 @@ describe('durable print creation recovery', () => {
     expect(loadPrintCreationIntent(storage, 'user2:deck2')).toBeNull();
     expect(loadPrintCreationIntent(storage, 'user1:deck3')).toBeNull();
   });
+  it('recovers latest and explicitly historical targets without interchanging them', () => {
+    const { targetSnapshotId, ...selection } = request;
+    const latest = { ...selection, expectedLatestSnapshotId: targetSnapshotId, excludeBasicLands: true };
+    const load = value => loadPrintCreationIntent({ getItem: () => JSON.stringify(value) }, 'owner:deck');
+    expect(load(latest)).toEqual(latest);
+    expect(load(request)).toMatchObject({ targetSnapshotId });
+    expect(load({ ...latest, targetSnapshotId })).toBeNull();
+    expect(load({ ...latest, expectedLatestSnapshotId: null })).toBeNull();
+  });
+
   it('does not replay malformed or incomplete locally stored requests', () => {
     for (const raw of ['bad json', '{}', JSON.stringify({ ...request, idempotencyKey: null }),
       JSON.stringify({ ...request, baselineSnapshotId: null }), JSON.stringify({ ...request, queueOnReady: 'true' })]) {
@@ -342,89 +352,33 @@ it('counts six top-row slots and matches the Crowned 3×2 preset independently',
   expect(printReviewSummary({ ...mixed, totalCopies: 7, ordinaryCopies: 6 })).toMatchObject({ sheets: 2, packets: 1, ordinarySheets: 1, pages: 3 });
 });
 
-describe('standalone print drafts', () => {
-  const draft = { listName: 'Extras', cardText: '2 Lightning Bolt', includeSideboard: false,
-    excludeBasicLands: true, additionalCardText: '1 Sol Ring', excludedCards: ['lightning bolt'],
-    removedCards: [{ key: 'lightning bolt', name: 'Lightning Bolt', quantity: 2 }] };
-  it('restores edits only for the requested account storage key', () => {
-    const storage = { getItem: key => key === 'user:1' ? JSON.stringify(draft) : null };
-    expect(loadStandalonePrintDraft(storage, 'user:1')).toEqual(draft);
-    expect(loadStandalonePrintDraft(storage, 'user:2')).toBeNull();
+describe('print page storage lifetime', () => {
+  it('removes only this owner’s obsolete drafts, preserving exact pending requests, defaults and other owners', () => {
+    const stale = JSON.stringify({ cardText: '2 Lightning Bolt (M10) [146]', additionalCardText: '1 Treasure', excludedCards: ['sol ring'] });
+    const pending = JSON.stringify({ idempotencyKey: 'a'.repeat(48), cardText: '1 Opt (ELD) [59]' });
+    const keep = [
+      ['clc-print-list-draft:2', stale], ['clc-print-list-previous-draft:2', stale],
+      ['clc-print-job-request:1:adhoc', pending], ['clc-print-job-request:1:9', pending],
+      ['clc-print-paper-default:1', 'crowned-a4'],
+    ];
+    const data = new Map([...keep, ['clc-print-list-draft:1', stale], ['clc-print-list-previous-draft:1', stale]]);
+    const storage = { removeItem: key => data.delete(key) };
+    discardLegacyPrintListDrafts(storage, 1);
+    discardLegacyPrintListDrafts(storage, 1);
+    expect([...data]).toEqual(keep);
   });
-  it.each(['crowned-a4-landscape', 'crowned-a4-portrait-six', DAHLE_A4_PRESET])('retains preset %s in the draft when A4 paper is specified', preset => {
-    const value = { ...draft, ...printPaperRequest(preset) };
-    expect(loadStandalonePrintDraft({ getItem: () => JSON.stringify(value) }, 'key')).toEqual(value);
-    expect(loadStandalonePrintDraft({ getItem: () => JSON.stringify({ ...value, paperSize: 'letter' }) }, 'key')).toBeNull();
+
+  it('never needs storage permissions to open a fresh working list', () => {
+    expect(() => discardLegacyPrintListDrafts({ removeItem() { throw new Error('Unavailable'); } }, 1)).not.toThrow();
   });
-  it.each(['a4', 'crowned-a4-landscape'])('moves an unsubmitted %s draft to Crowned portrait 3×2', retiredChoice => {
-    const value = { ...draft, ...printPaperRequest(retiredChoice) };
-    const restored = loadStandalonePrintDraft({ getItem: () => JSON.stringify(value) }, 'key');
-    expect(printPaperChoice(restored)).toBe(retiredChoice);
-    expect({ ...restored, ...printPaperRequest(newPrintPaperChoice(printPaperChoice(restored))) }).toMatchObject({
-      ...draft, paperSize: 'a4', printPreset: 'crowned-a4-portrait-six',
-    });
-  });
-  it('allows an empty draft while rejecting corrupt, oversized, or mistyped data', () => {
-    expect(loadStandalonePrintDraft({ getItem: () => JSON.stringify({ ...draft, cardText: '' }) }, 'key').cardText).toBe('');
-    for (const raw of ['bad json', '{}', JSON.stringify({ ...draft, cardText: 'x'.repeat(100001) }),
-      JSON.stringify({ ...draft, includeSideboard: 1 }), JSON.stringify({ ...draft, excludedCards: [1] }),
-      JSON.stringify({ ...draft, additionalCardText: 'x'.repeat(100001) })]) {
-      expect(loadStandalonePrintDraft({ getItem: () => raw }, 'key')).toBeNull();
-    }
-    expect(loadStandalonePrintDraft({ getItem() { throw new Error('Blocked storage'); } }, 'key')).toBeNull();
-  });
-  it('drops malformed removed-card labels while retaining validated selection keys', () => {
-    const recovered = loadStandalonePrintDraft({ getItem: () => JSON.stringify({ ...draft, removedCards: [null, { name: 'oops' }, ...draft.removedCards] }) }, 'key');
-    expect(recovered.removedCards).toEqual(draft.removedCards);
-  });
-  it('preserves comparison mode and art selections in a draft or recovery copy', () => {
-    const value = { ...draft, comparison: { mode: 'full', beforeText: '1 Sol Ring' }, replacePrintings: true,
-      printingOverrides: [{ selectionKey: 'sol ring', scryfallId: '12345678-1234-1234-1234-123456789abc' }], registrationMarks: false };
-    expect(loadStandalonePrintDraft({ getItem: () => JSON.stringify(value) }, 'key')).toEqual(value);
-    expect(loadStandalonePrintDraft({ getItem: () => JSON.stringify({ ...value, comparison: { mode: 'full', beforeText: null } }) }, 'key')).toBeNull();
-  });
-  it('keeps an explicit Dahle guide choice in draft recovery', () => {
-    const read = value => loadStandalonePrintDraft({ getItem: () => JSON.stringify(value) }, 'key');
-    const marked = { ...draft, ...printPaperRequest(DAHLE_A4_PRESET, { dahleCutGuides: true }) };
-    expect(marked.dahleCutGuides).toBe(true);
-    expect(read(marked)).toEqual(marked);
-    expect(read({ ...marked, dahleCutGuides: false })).toEqual({ ...marked, dahleCutGuides: false });
-    expect(read(draft)).not.toHaveProperty('dahleCutGuides');
-    expect(read({ ...marked, printPreset: 'crowned-a4' })).toBeNull();
-  });
-  it('retains a versioned foil profile for the chosen Dahle draft', () => {
-    const read = value => loadStandalonePrintDraft({ getItem: () => JSON.stringify(value) }, 'key');
-    const foil = { ...draft, ...printPaperRequest(DAHLE_LETTER_PRESET), foilProfile: 'surge-v1' };
-    expect(read(foil)).toEqual(foil);
-    expect(read({ ...foil, foilProfile: 'surge-v2' })).toBeNull();
-    expect(read({ ...draft, paperSize: 'letter', foilProfile: 'surge-v1' })).toBeNull();
-    expect(read(draft)).not.toHaveProperty('foilProfile');
-  });
-  it('preserves the current draft and prior recovery when comparison persistence fails', () => {
-    const data = new Map([['draft', JSON.stringify(draft)], ['recovery', '{"older":true}']]);
-    const storage = { getItem: key => data.get(key) ?? null, removeItem: key => data.delete(key),
-      setItem(key, value) { if (key === 'draft') throw new Error('Quota exceeded'); data.set(key, value); } };
-    expect(() => saveStandaloneDraftReplacement(storage, 'draft', 'recovery', draft, { ...draft, cardText: '1 Sol Ring' })).toThrow('Quota exceeded');
-    expect(JSON.parse(data.get('draft'))).toEqual(draft);
-    expect(data.get('recovery')).toBe('{"older":true}');
-  });
-  it('saves a recoverable old draft before accepting the next one', () => {
-    const data = new Map([['draft', JSON.stringify(draft)]]);
-    const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
-    const next = { ...draft, listName: 'Compared lists', comparison: { mode: 'changes', beforeText: '1 Sol Ring' } };
-    saveStandaloneDraftReplacement(storage, 'draft', 'recovery', draft, next);
-    expect(JSON.parse(data.get('draft'))).toEqual(next);
-    expect(JSON.parse(data.get('recovery'))).toEqual(draft);
-  });
-  it('rolls back clearing the previous draft if the current draft cannot be cleared', () => {
-    const data = new Map([['draft', 'source'], ['recovery', 'backup'], ['request', 'pending']]);
-    const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value),
-      removeItem(key) { if (key === 'draft') throw new Error('Storage unavailable'); data.delete(key); } };
-    expect(() => saveStandaloneDraftReplacement(storage, 'draft', 'recovery', null, null)).toThrow('Storage unavailable');
-    expect([...data].sort()).toEqual([['draft', 'source'], ['recovery', 'backup'], ['request', 'pending']]);
-    storage.removeItem = key => data.delete(key);
-    saveStandaloneDraftReplacement(storage, 'draft', 'recovery', null, null);
-    expect([...data]).toEqual([['request', 'pending']]);
+
+  it('keeps a newer pending request when an older response finishes', () => {
+    const data = new Map([['request', JSON.stringify({ idempotencyKey: 'new-key' })]]);
+    const storage = { getItem: key => data.get(key) ?? null, removeItem: key => data.delete(key) };
+    clearResolvedPrintCreationIntent(storage, 'request', 'old-key');
+    expect(data.has('request')).toBe(true);
+    clearResolvedPrintCreationIntent(storage, 'request', 'new-key');
+    expect(data.has('request')).toBe(false);
   });
 });
 

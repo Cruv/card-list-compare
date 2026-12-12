@@ -1,5 +1,5 @@
 import { cardIdentityKey, normalizeCardName } from '../../src/lib/cardIdentity.js';
-import { inspectDeckImport } from '../../src/lib/parser.js';
+import { inspectDeckImport, rewriteDeckPrintingRows } from '../../src/lib/parser.js';
 import { matchesPrintedCard } from '../../src/lib/printingMetadata.js';
 import { formatDeckCardLine } from './deckToText.js';
 
@@ -12,30 +12,43 @@ export function archidektLineupKey(text) {
   return JSON.stringify([...counts].sort(([a], [b]) => a.localeCompare(b)));
 }
 
+function copySlot(row) {
+  const name = normalizeCardName(row.displayName);
+  return { row, name, printing: cardIdentityKey({ ...row, displayName: name }), remaining: row.quantity, matches: [] };
+}
+
 function copySlots(text) {
-  return inspectDeckImport(text).accepted.map(row => {
-    const name = normalizeCardName(row.displayName);
-    return { row, name, printing: cardIdentityKey({ ...row, displayName: name }), remaining: row.quantity, matches: [] };
-  });
+  return inspectDeckImport(text).accepted.map(copySlot);
 }
 
 // Reserve exact continuing printings for all rows before distributing remaining
 // copies by name. Within each pass, keep copies in their board ahead of moves.
-function matchCopies(requests, available) {
+function matchCopies(requests, available, compatible = () => true) {
   const byName = new Map();
+  const boardBalance = new Map();
+  function count(slot, quantity) {
+    if (!boardBalance.has(slot.name)) boardBalance.set(slot.name, { main: 0, sideboard: 0, commander: 0 });
+    boardBalance.get(slot.name)[slot.row.section] += quantity;
+  }
   for (const copy of available) {
     if (!byName.has(copy.name)) byName.set(copy.name, []);
     byName.get(copy.name).push(copy);
+    count(copy, -copy.remaining);
   }
+  for (const request of requests) count(request, request.remaining);
+  // If all board counts for a name stayed the same, a swap between boards
+  // changes the two printings in place. Cross-board matches would undo it.
+  const canMove = new Set([...boardBalance].filter(([, counts]) =>
+    Object.values(counts).some(value => value !== 0)).map(([name]) => name));
   for (const exact of [true, false]) {
     for (const sameBoard of [true, false]) {
       for (const request of requests) {
         if (!request.remaining) continue;
         for (const copy of byName.get(request.name) ?? []) {
           if (!copy.remaining || (exact && copy.printing !== request.printing) ||
-              (sameBoard && copy.row.section !== request.row.section)) continue;
+              ((sameBoard || !canMove.has(request.name)) && copy.row.section !== request.row.section) || !compatible(request.row, copy.row)) continue;
           const quantity = Math.min(request.remaining, copy.remaining);
-          request.matches.push({ saved: copy.saved, quantity });
+          request.matches.push({ copy, quantity });
           copy.remaining -= quantity;
           request.remaining -= quantity;
           if (!request.remaining) break;
@@ -45,38 +58,90 @@ function matchCopies(requests, available) {
   }
 }
 
-export function keepArchidektLocalPrintings(currentText, sourceText, previousSourceText) {
-  const local = copySlots(currentText).map(copy => ({ ...copy, saved: copy.row }));
-  const previous = copySlots(previousSourceText ?? '');
-  const incoming = copySlots(sourceText);
+function sourceSlots(rawText, enrichedText) {
+  const raw = copySlots(rawText);
+  if (rawText === enrichedText) return raw;
+  const specificFirst = [...raw].sort((a, b) => Number(!!b.row.setCode) - Number(!!a.row.setCode));
+  matchCopies(specificFirst, copySlots(enrichedText), (a, b) => a.section === b.section && a.isFoil === b.isFoil &&
+    (!a.setCode || a.setCode.toLowerCase() === b.setCode.toLowerCase()) &&
+    (!a.collectorNumber || a.collectorNumber === b.collectorNumber));
+  return raw.flatMap(slot => [
+    ...slot.matches.map(({ copy, quantity }) => ({ ...slot, enriched: copy.row, matches: [], remaining: quantity })),
+    ...(slot.remaining ? [{ ...slot, matches: [] }] : []),
+  ]);
+}
 
-  // First attach the user's artwork to the old provider copies, including the
-  // ones the provider removed. Then carry each surviving copy to its new board.
+function addCopies(cards, printing, quantity) {
+  const key = cardIdentityKey(printing);
+  const existing = cards.get(key);
+  if (existing) existing.quantity += quantity;
+  else cards.set(key, { ...printing, quantity });
+}
+
+export function reconcileArchidektPrintings(currentText, rawText, enrichedText, previousText, { replaceRoster, sourceRosterChanged, preferSourcePrintings }) {
+  const local = copySlots(currentText);
+  const previous = copySlots(previousText ?? '');
+  const incoming = sourceSlots(rawText, enrichedText);
+  // Assign retained copies to their old source printing before following each
+  // copy to its new printing or board. A locally cut copy has no saved row.
   matchCopies(previous, local);
-  const previousCopies = [];
-  for (const copy of previous) {
-    for (const { saved, quantity } of copy.matches) {
-      previousCopies.push({ ...copy, saved, remaining: quantity });
-    }
-    if (copy.remaining) previousCopies.push({ ...copy, saved: null });
-  }
-  matchCopies(incoming, previousCopies);
-  // Also handle local additions and legacy decks without a provider baseline.
-  matchCopies(incoming, local);
+  const oldCopies = previous.flatMap(slot => [
+    ...slot.matches.map(({ copy, quantity }) => ({ ...slot, priorPrinting: slot.printing, saved: copy, remaining: quantity })),
+    ...(slot.remaining ? [{ ...slot, saved: null }] : []),
+  ]);
+  matchCopies(incoming, oldCopies);
+  matchCopies(incoming, local.map(copy => ({ ...copy, saved: copy })));
 
   const sections = { commander: new Map(), main: new Map(), sideboard: new Map() };
-  function addCopy(row, printing, quantity) {
-    if (!quantity) return;
-    const card = { ...printing, displayName: row.displayName, quantity };
-    const section = sections[row.section];
-    const key = cardIdentityKey(card);
-    const existing = section.get(key);
-    if (existing) existing.quantity += quantity;
-    else section.set(key, card);
+  const assignments = new Map();
+  function assignToRow(saved, printing, quantity) {
+    if (!assignments.has(saved)) assignments.set(saved, new Map());
+    addCopies(assignments.get(saved), { ...printing, displayName: saved.row.displayName }, quantity);
   }
-  for (const { row, matches, remaining } of incoming) {
-    for (const { saved, quantity } of matches) addCopy(row, saved ?? row, quantity);
-    addCopy(row, row, remaining);
+  function assign(slot, match, quantity) {
+    const saved = match?.saved;
+    const source = slot.row;
+    let printing = slot.enriched ?? source;
+    if (saved) {
+      // Background checks carry a local override while its upstream copy is
+      // unchanged. An explicit refresh takes the provider's specified fields.
+      const changedUpstream = match.priorPrinting != null ? match.priorPrinting !== slot.printing
+        : sourceRosterChanged && previousText != null;
+      if (!preferSourcePrintings && !changedUpstream) printing = saved.row;
+      else if (!source.collectorNumber && (!source.setCode || source.setCode.toLowerCase() === saved.row.setCode.toLowerCase())) {
+        printing = { ...saved.row, isFoil: source.isFoil };
+      }
+    }
+    if (sourceRosterChanged) addCopies(sections[source.section], { ...printing, displayName: source.displayName }, quantity);
+    else if (saved) assignToRow(saved, printing, quantity);
+  }
+  for (const slot of incoming) {
+    for (const { copy, quantity } of slot.matches) assign(slot, copy, quantity);
+    if (slot.remaining) assign(slot, null, slot.remaining);
+  }
+  if (!replaceRoster) {
+    if (sourceRosterChanged) {
+      // The owner already made the same quantity/board changes. Place the new
+      // source printings into the surviving local rows, keeping their annotations.
+      // Matching only against the old copies would drop a surviving printing
+      // whenever the owner and Archidekt each removed a different copy.
+      const desired = Object.entries(sections).flatMap(([section, cards]) =>
+        [...cards.values()].map(card => copySlot({ ...card, section })));
+      const saved = local.map(slot => copySlot(slot.row));
+      matchCopies(desired, saved, (a, b) => a.section === b.section);
+      for (const slot of desired) {
+        for (const { copy, quantity } of slot.matches) assignToRow(copy, slot.row, quantity);
+      }
+    }
+    const replacements = new Map();
+    for (const [saved, cards] of assignments) {
+      const allocated = [...cards.values()].reduce((sum, card) => sum + card.quantity, 0);
+      if (allocated < saved.row.quantity) addCopies(cards, saved.row, saved.row.quantity - allocated);
+      if (cards.size !== 1 || !cards.has(cardIdentityKey(saved.row))) {
+        replacements.set(saved.row.line, [...cards.values()]);
+      }
+    }
+    return rewriteDeckPrintingRows(currentText, replacements);
   }
   const lines = section => [...section.values()].map(card => {
     const line = formatDeckCardLine(card.quantity, card.displayName, card.setCode, card.collectorNumber, card.isFoil);

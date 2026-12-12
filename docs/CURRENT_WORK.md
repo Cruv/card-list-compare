@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## Archidekt artwork and fresh Print selections
+
+- v2.78.1 starts at `2a6c7ac`. Previously an art-only Archidekt edit advanced the source baseline without updating the saved printing. **Check for updates** repairs that case. A cover-only edit updates the library and deck header without creating a card-list version.
+- Whole snapshot and Changes between snapshots use the selected version’s artwork. Generating a review of **Latest snapshot** checks for intervening versions. Cached PDF artwork uses the reviewed Scryfall ID, face and scan URL. Leaving Print clears unsubmitted choices. Saved defaults, batch history and uncertain creation requests remain available.
+- On December 12, 2026, Chrome verified both print modes, an explicitly older target, a stale latest review, the featured cover and the Print selection lifetime. Three disposable PDFs rendered the expected new, replacement-only and historical artwork in all 27 tested slots.
+
 ## Printing the complete meld result
 
 - v2.76.1 starts at `4e2e387`. The previous release gave each component its physical half. New reviews use the complete result linked by Scryfall. Gisela (INR 24) and Bruna (INR 14) both get a card-sized Brisela on the back, so players can turn them over and stack them when they meld.

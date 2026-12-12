@@ -79,6 +79,27 @@ function request(router, method, url, token, body) {
   });
 }
 
+it('updates the featured cover separately from snapshots and ignores untrusted image origins', async () => {
+  const custom = 'https://card-images.archidekt.com/art/front/a/b/custom.webp?12345';
+  const featured = 'https://cards.scryfall.io/art_crop/front/c/d/default.jpg';
+  const cover = () => db.get('SELECT source_cover_url FROM tracked_decks WHERE id = 1').source_cover_url;
+  const refresh = async fields => {
+    fetchDeck.mockResolvedValue({ ...upstream(), ...fields });
+    return source.refreshArchidektDeck(1, 1);
+  };
+  await refresh({ customFeatured: custom, featured });
+  expect(cover()).toBe(custom);
+  await refresh({});
+  expect(cover()).toBe(custom);
+  expect(await refresh({ customFeatured: 'https://card-images.archidekt.com.invalid/a', featured })).toMatchObject({
+    changed: false, coverChanged: true,
+  });
+  expect(cover()).toBe(featured);
+  await refresh({ customFeatured: null, featured: null });
+  expect(cover()).toBeNull();
+  expect(count()).toBe(1);
+});
+
 it('preserves an accepted ManaSync edit when Archidekt is unchanged, then saves the changed source alongside it', () => {
   expect(observe()).toMatchObject({ changed: true, pendingReview: false, sourceSync: { status: 'synced', revision: 1 } });
   const paperId = state().currentSnapshotId;
@@ -226,20 +247,131 @@ it('treats formatting as equivalent but keeps effective boards, commander, quant
   expect(observe(changedText)).toMatchObject({ changed: false, pendingReview: true });
 });
 
-it('records Archidekt printing-only changes without creating a version or changing the saved list', async () => {
+it('ignores enrichment-only drift but follows an explicit provider edition on retained cards', async () => {
   observe(baseText, { rawText: '1 Sol Ring' });
   expect(observe('1 Sol Ring (LCC) [313]', { rawText: '1 Sol Ring' })).toMatchObject({ changed: false, pendingReview: false });
   expect(state()).toMatchObject({ status: 'synced', baseText, currentText: baseText });
   acceptProposal();
   fetchDeck.mockResolvedValue(upstream(1, { card: { oracleCard: { name: 'Sol Ring' }, edition: { editioncode: 'LEA' } } }));
   enrich.mockResolvedValue(baseText);
-  expect(await source.refreshArchidektDeck(1, 1)).toMatchObject({ changed: false, pendingReview: false,
-    sourceSync: { sourceText: '1 Sol Ring (LEA)', currentText: localText } });
-  expect(count()).toBe(2);
+  expect(await source.refreshArchidektDeck(1, 1)).toMatchObject({ changed: true, pendingReview: false,
+    sourceSync: { sourceText: '1 Sol Ring (LEA)', currentText: '1 Sol Ring (LEA)\n1 Island (DMU) [265]', status: 'local_changes' } });
+  expect(count()).toBe(3);
   expect(source.preservesSourceIdentity('1 Sol Ring', `${baseText} *F*`)).toBe(false);
   expect(source.preservesSourceIdentity('1 Sol Ring *F*', baseText)).toBe(false);
   expect(source.preservesSourceIdentity('1 Sol Ring', baseText)).toBe(true);
   expect(source.preservesSourceIdentity('2 Sol Ring', baseText)).toBe(false);
+});
+
+
+it.each(['/1/refresh', '/refresh-all'])('repairs previously ignored artwork on explicit %s while keeping local deck text and the paper version', async url => {
+  const provider = '1 Sol Ring (LCC) [313] *F*';
+  const saved = '1x Sol Ring (CMM) [396] [Ramp] #Mana\r\n// keep me\r\n1 Island\r\nMaybeboard\r\n1 Sol Ring (CMM) [396]\r\n';
+  observe();
+  // The previous release already advanced the raw baseline and left the digital printing stale.
+  db.run('UPDATE deck_source_sync SET base_raw_text=?, source_raw_text=?, source_text=? WHERE deck_id=1', [provider, provider, provider]);
+  const oldId = addSnapshot(saved);
+  db.run('UPDATE tracked_decks SET paper_snapshot_id=? WHERE id=1', [oldId]);
+  fetchDeck.mockResolvedValue(upstream(1, { modifier: 'Foil', card: { name: 'Sol Ring', edition: { editioncode: 'LCC' }, collectorNumber: '313' } }));
+  expect((await source.refreshArchidektDeck(1, 1)).changed).toBe(false);
+  expect((await request(deckRouter, 'POST', url, session[1])).status).toBe(200);
+  expect(state()).toMatchObject({ currentText: saved.replace('1x Sol Ring (CMM) [396]', '1x Sol Ring (LCC) [313] *F*'), status: 'local_changes' });
+  expect(db.get('SELECT paper_snapshot_id FROM tracked_decks WHERE id=1').paper_snapshot_id).toBe(Number(oldId));
+  expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id=?', [oldId]).deck_text).toBe(saved);
+  await request(deckRouter, 'POST', url, session[1]);
+  expect(count()).toBe(3);
+});
+
+it('updates the changed provider copies in a split CSV row without restoring local cuts or moving the commander', () => {
+  const upstream = '2 Sol Ring (CMM) [396]\n1 Island (DMU) [265]';
+  observe(upstream);
+  const header = 'Count,Name,Set,CN,Board,Notes';
+  const row = '3,Sol Ring,CMM,396,Commander,"a, ""quoted"" note"';
+  const local = [header, row, '1,Negate,M20,69,Main,keep', '1,Island,DMU,265,Maybeboard,maybe', ''].join('\r\n');
+  addSnapshot(local);
+  db.run("UPDATE tracked_decks SET commanders=? WHERE id=1", [JSON.stringify(['Sol Ring'])]);
+  const changed = upstream.replace('2 Sol Ring (CMM) [396]', '1 Sol Ring (CMM) [396]\n1 Sol Ring (LCC) [313] *F*');
+  expect(observe(changed)).toMatchObject({ changed: true, deckText: [
+    header + ',finish', row.replace('3,', '2,'), row.replace('3,', '1,').replace('CMM,396', 'LCC,313') + ',foil',
+    '1,Negate,M20,69,Main,keep', '1,Island,DMU,265,Maybeboard,maybe', '',
+  ].join('\r\n'), sourceSync: { status: 'local_changes' } });
+  expect(JSON.parse(db.get('SELECT commanders FROM tracked_decks WHERE id=1').commanders)).toEqual(['Sol Ring']);
+  expect(observe(changed).changed).toBe(false);
+});
+
+it('preserves a local printing on background checks until the corresponding upstream copy changes finish or artwork', () => {
+  const base = baseText + '\n1 Sol Ring (LTC) [284]';
+  observe(base);
+  addSnapshot(base.replace('(LTC) [284]', '(LCC) [313] *F*'));
+  const first = base.replace('(CMM) [396]', '(CMM) [396] *F*');
+  expect(observe(first)).toMatchObject({ changed: true, deckText: first.replace('(LTC) [284]', '(LCC) [313] *F*') });
+  const second = first.replace('(LTC) [284]', '(C21) [263]');
+  expect(observe(second)).toMatchObject({ changed: true, deckText: second });
+  expect(observe(second).changed).toBe(false);
+});
+
+it('acknowledges the new source lineup when the owner had already added the same card', () => {
+  observe();
+  addSnapshot(localText);
+  expect(observe(localText)).toMatchObject({ changed: false, sourceSync: { status: 'synced', baseText: localText } });
+  expect(count()).toBe(2);
+});
+
+it('applies a printing swap between boards with equal quantities even when the digital roster has extra cards', () => {
+  const base = baseText + '\nSideboard\n1 Sol Ring (LTC) [284]';
+  observe(base);
+  const local = base.replace('Sideboard', '1 Island\nSideboard');
+  addSnapshot(local);
+  const swapped = '1 Sol Ring (LTC) [284]\nSideboard\n' + baseText;
+  const expected = swapped.replace('Sideboard', '1 Island\nSideboard');
+  expect(observe(swapped)).toMatchObject({ changed: true, deckText: expected });
+  addSnapshot(local);
+  expect(observe(swapped, { preferSourcePrintings: true })).toMatchObject({ changed: true, deckText: expected });
+  expect(observe(swapped, { preferSourcePrintings: true }).changed).toBe(false);
+});
+
+it.each([false, true])('updates a surviving local row when the provider removed its printing and the owner cut the other one (explicit %s)', preferSourcePrintings => {
+  const retained = '1 Sol Ring (LTC) [284]';
+  observe(baseText + '\n' + retained);
+  addSnapshot(baseText + ' #Mana');
+  expect(observe(retained, { preferSourcePrintings })).toMatchObject({
+    changed: true, deckText: retained + ' #Mana', sourceSync: { status: 'synced' },
+  });
+  expect(observe(retained, { preferSourcePrintings }).changed).toBe(false);
+});
+
+it('keeps each surviving printing on its provider board and preserves the local rows when both rosters are already the same size', () => {
+  const second = '1 Sol Ring (LCC) [313]';
+  const other = '1 Sol Ring (C21) [263]';
+  const source = `${baseText}\nSideboard\n${second}`;
+  observe(`${baseText}\n${other}\nSideboard\n${second}`);
+  addSnapshot(`${second} #Main\r\nSideboard\r\n${baseText} #Side\r\n`);
+  expect(observe(source, { preferSourcePrintings: true }).deckText)
+    .toBe(`${baseText} #Main\r\nSideboard\r\n${second} #Side\r\n`);
+});
+
+it('takes the provider printing for a newly added copy when the local owner already added a different printing', () => {
+  observe(baseText);
+  addSnapshot(baseText + '\n1 Sol Ring (C21) [263] #extra');
+  const added = '1 Sol Ring (LTC) [284]';
+  expect(observe(baseText + '\n' + added).deckText).toBe(baseText + '\n' + added + ' #extra');
+});
+
+it('preserves local cuts on an artwork-only check even if the cut printing changed upstream', () => {
+  const second = '1 Sol Ring (LTC) [284]';
+  observe(baseText + '\n' + second);
+  addSnapshot(baseText + ' #keep');
+  for (const preferSourcePrintings of [false, true]) {
+    expect(observe(baseText + '\n1 Sol Ring (LCC) [313]', { preferSourcePrintings }))
+      .toMatchObject({ changed: false, deckText: baseText + ' #keep' });
+  }
+});
+
+it('honors a newly selected printing in the same observation as a roster change', () => {
+  observe(baseText);
+  addSnapshot('1 Sol Ring (LTC) [284]');
+  const next = '1 Sol Ring (C21) [263] *F*\n1 Island (DMU) [265]';
+  expect(observe(next)).toMatchObject({ changed: true, deckText: next });
 });
 
 it('follows Archidekt quantities and boards while keeping saved printings for retained copies', async () => {

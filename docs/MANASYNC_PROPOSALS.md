@@ -166,8 +166,8 @@ original receipt, even if the owner later edits the deck.
 If an Archidekt source first arrived as a manual deck, tracking that source through
 CLC later promotes the same deck ID to its selected Archidekt owner. The first
 successful refresh saves a changed Archidekt lineup as the latest snapshot. The
-update carries forward saved printings for retained copies and uses source printings
-for newly added copies. The original list stays in version history, with
+initial tracking check carries forward saved printings for retained copies and uses source
+printings for newly added copies. The original list stays in version history, with
 notes and the paper marker preserved. Repeated tracking reuses the same deck.
 Ambiguous existing duplicates are rejected before any metadata changes.
 
@@ -294,8 +294,12 @@ affect the digital deck.
 
 **Source updates** shows the last check and the status of the linked list.
 CLC automatically saves a new version when Archidekt changes the cards, quantities
-or deck sections. Printings saved for retained copies carry forward. When the
-Archidekt lineup stays the same, CLC keeps the current digital version.
+or deck sections. A background check also adopts a changed Archidekt printing or
+finish for matching copies. Other local printing choices survive that check.
+An explicit **Check for updates** or **Refresh all** restores the current Archidekt
+printings on matching saved copies. If the source lineup is unchanged, local
+additions, cuts and board moves survive both kinds of check. A check that leaves
+the saved list unchanged creates no digital version.
 
 When Moxfield or DeckCheck changes and the current version differs from its source
 baseline, CLC stages the change for review. An unknown baseline also requires

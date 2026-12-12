@@ -131,9 +131,11 @@ export function printCreationRequestKey() {
 export function loadPrintCreationIntent(storage, key) {
   try {
     const request = JSON.parse(storage.getItem(key));
+    const targetId = request?.targetSnapshotId ?? request?.expectedLatestSnapshotId;
     if (!request || !['full', 'changes', 'adhoc', 'tokens'].includes(request.mode)
       || !['scryfall', 'saved-mpc'].includes(request.artSource)
-      || (request.mode !== 'adhoc' && (!Number.isSafeInteger(request.targetSnapshotId) || request.targetSnapshotId < 1))
+      || (request.mode !== 'adhoc' && (!Number.isSafeInteger(targetId) || targetId < 1))
+      || (request.expectedLatestSnapshotId !== undefined && (!['full', 'changes'].includes(request.mode) || request.targetSnapshotId !== undefined))
       || (request.mode === 'changes' && (!Number.isSafeInteger(request.baselineSnapshotId) || request.baselineSnapshotId < 1))
       || (request.mode === 'tokens' && (request.artSource !== 'scryfall' || typeof request.additionalCardText !== 'string' || !request.additionalCardText.trim()))
       || (request.mode === 'adhoc' && (request.artSource !== 'scryfall'
@@ -184,46 +186,23 @@ function validComparison(value) {
     && value.beforeText.length <= 100000);
 }
 
-/** Browser drafts are convenience copies; a saved creation intent takes priority. */
-export function loadStandalonePrintDraft(storage, key) {
+// Older clients saved unfinished standalone selections across visits. Only pending
+// creation requests and explicit paper defaults should outlive the Print page.
+export function discardLegacyPrintListDrafts(storage, userId) {
   try {
-    const value = JSON.parse(storage.getItem(key));
-    if (!value || typeof value.listName !== 'string' || value.listName.length > 120
-      || typeof value.cardText !== 'string' || value.cardText.length > 100000
-      || typeof value.includeSideboard !== 'boolean' || !validSelectionOptions(value) || !validComparison(value.comparison)) return null;
-    const removedCards = Array.isArray(value.removedCards) ? value.removedCards.filter(card => card
-      && typeof card.key === 'string' && typeof card.name === 'string' && Number.isSafeInteger(card.quantity) && card.quantity > 0) : [];
-    return { listName: value.listName, cardText: value.cardText, includeSideboard: value.includeSideboard,
-      excludeBasicLands: value.excludeBasicLands ?? true, additionalCardText: value.additionalCardText ?? '',
-      excludedCards: value.excludedCards ?? [], removedCards,
-      ...(value.registrationMarks === undefined ? {} : { registrationMarks: value.registrationMarks }),
-      ...dahleGuideFields(value),
-      ...(value.dahleCutGuides === false ? { dahleCutGuides: false } : {}),
-      ...(value.foilProfile === undefined ? {} : { foilProfile: value.foilProfile }),
-      ...(value.paperSize ? { paperSize: value.paperSize } : {}),
-      ...(value.printPreset ? { printPreset: value.printPreset } : {}),
-      ...(value.printingOverrides ? { printingOverrides: value.printingOverrides } : {}),
-      ...(value.comparison ? { comparison: value.comparison } : {}),
-      ...(typeof value.replacePrintings === 'boolean' ? { replacePrintings: value.replacePrintings } : {}) };
-  } catch { return null; }
+    storage.removeItem(`clc-print-list-draft:${userId}`);
+    storage.removeItem(`clc-print-list-previous-draft:${userId}`);
+  } catch { /* These keys are never read, even when removal is unavailable. */ }
 }
 
-/** Replace both drafts together. A fresh list removes both stored copies. */
-export function saveStandaloneDraftReplacement(storage, draftKey, recoveryKey, currentDraft, nextDraft) {
-  const previousRecovery = storage.getItem(recoveryKey);
-  if (currentDraft == null) storage.removeItem(recoveryKey);
-  else storage.setItem(recoveryKey, JSON.stringify(currentDraft));
+// A delayed response from this page can arrive after another page has already
+// recovered the same batch and saved its next request under the shared key.
+export function clearResolvedPrintCreationIntent(storage, key, idempotencyKey) {
   try {
-    if (nextDraft == null) storage.removeItem(draftKey);
-    else storage.setItem(draftKey, JSON.stringify(nextDraft));
-  }
-  catch (error) {
-    try {
-      if (previousRecovery === null) storage.removeItem(recoveryKey);
-      else storage.setItem(recoveryKey, previousRecovery);
-    } catch { /* The current draft and incoming handoff still remain intact. */ }
-    throw error;
-  }
+    if (idempotencyKey && JSON.parse(storage.getItem(key))?.idempotencyKey === idempotencyKey) {
+      storage.removeItem(key);
+    }
+  } catch { /* A retained request can safely replay its original key. */ }
 }
 
 export function rejectedPrintCreation(error) {

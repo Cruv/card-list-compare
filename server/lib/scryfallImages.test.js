@@ -6,6 +6,7 @@ import {
 
 const cache = vi.hoisted(() => ({
   getCachedImage: vi.fn(), getCachedImageByName: vi.fn(), cacheImage: vi.fn(), cacheImageByName: vi.fn(),
+  getCachedReviewedImage: vi.fn(), cacheReviewedImage: vi.fn(),
 }));
 vi.mock('./imageCache.js', () => cache);
 
@@ -19,7 +20,7 @@ const resolved = (overrides = {}) => card({ imageUrls: { front: 'https://images.
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
-  for (const getter of [cache.getCachedImage, cache.getCachedImageByName]) getter.mockReturnValue(null);
+  for (const getter of [cache.getCachedImage, cache.getCachedImageByName, cache.getCachedReviewedImage]) getter.mockReturnValue(null);
   vi.stubGlobal('fetch', vi.fn());
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -385,6 +386,30 @@ describe('physical image and face completeness', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0][0]).toBe(selected.imageUrls.front);
     expect(cache.cacheImage).not.toHaveBeenCalled();
+  });
+  it('binds a paired token back to its own front scan and distinguishes native front and back faces', async () => {
+    const frontId = 'a1111111-1111-4111-8111-111111111111', backId = 'b2222222-2222-4222-8222-222222222222';
+    const url = 'https://cards.scryfall.io/fixture.png';
+    const source = (id, face, sourceFace) => ({ identifier: id, face, source: 'scryfall', sourceFace });
+    const token = (id, faces) => resolved({ scryfallId: id, quantity: 2, isDFC: faces.length === 2, faces,
+      imageUrls: { front: url, back: url } });
+    const pair = token(frontId, [source(frontId, 'front'), source(backId, 'back', 'front')]);
+    const native = token(backId, [source(backId, 'front'), source(backId, 'back')]);
+    const persisted = new Map();
+    cache.getCachedReviewedImage.mockImplementation(key => persisted.get(key) ?? null);
+    cache.cacheReviewedImage.mockImplementation((key, bytes) => persisted.set(key, bytes));
+    cache.getCachedImage.mockReturnValue(PNG);
+    fetch.mockImplementation(async () => image());
+    const first = await settle(downloadCardImagesWithCache([pair, native]));
+    expect(first.value).toMatchObject({ totalImages: 8, cachedImages: 5, failures: [] });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const repeat = await settle(downloadCardImagesWithCache([pair, native]));
+    expect(repeat.value).toMatchObject({ totalImages: 8, cachedImages: 8, failures: [] });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(cache.getCachedImage).not.toHaveBeenCalled();
+    expect([...persisted.keys()].map(key => JSON.parse(key))).toEqual([
+      [frontId, 'front', url], [backId, 'front', url], [backId, 'back', url],
+    ]);
   });
   it('reuses one complete result image across different fronts and bypasses the old set/collector cache', async () => {
     cache.getCachedImage.mockReturnValue(PNG);

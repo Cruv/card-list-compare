@@ -6,6 +6,21 @@ export function formatDeckCardLine(quantity, name, setCode, collectorNumber, isF
   return line;
 }
 
+// A missing field in a partial response leaves the previous cover alone.
+// Archidekt's explicit nulls let the owner go back to the commander cover.
+export function archidektCoverUrl(data) {
+  if (!Object.hasOwn(data, 'customFeatured') && !Object.hasOwn(data, 'featured')) return undefined;
+  for (const value of [data.customFeatured, data.featured]) {
+    if (typeof value !== 'string' || value.length > 2048) continue;
+    try {
+      const url = new URL(value);
+      if (['https://card-images.archidekt.com', 'https://cards.scryfall.io'].includes(url.origin)
+          && !url.username && !url.password) return url.href;
+    } catch { /* Try the provider's fallback image. */ }
+  }
+  return null;
+}
+
 export function archidektToText(data) {
   const mainLines = [];
   const sideLines = [];

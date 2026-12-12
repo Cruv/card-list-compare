@@ -115,6 +115,13 @@ describe('source review comparisons and refresh feedback', () => {
     });
   });
 
+  it('reports cover-only refreshes and counts each updated deck once', () => {
+    expect(sourceRefreshFeedback({ changed: false, coverChanged: true }).message).toContain('cover updated');
+    expect(sourceBatchFeedback({ summary: { changed: 1 }, results: [
+      { changed: true, coverChanged: true }, { changed: false, coverChanged: true },
+    ] }).message).toBe('2 decks updated');
+  });
+
   it('shows a foil-only source change as exact before and after quantities', () => {
     const diff = sourceTextDiff('1 Sol Ring (CMM) [396]', '1 Sol Ring (CMM) [396] *F*');
     expect(diff.exactRows).toHaveLength(2);

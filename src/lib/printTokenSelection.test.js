@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addPrintTokens, extraCardEdit, printTokenSourceCards, reconcileExtraCardSelections, reviewedTokenSidesMatch } from './printTokenSelection';
-import { loadStandalonePrintDraft, loadPrintCreationIntent } from './printReview';
+import { loadPrintCreationIntent } from './printReview';
 import { printCardKey } from './printSelection';
 
 const token = { id: '12ea399a-db78-4a87-8132-e537d026dc87', name: 'Treasure', setCode: 'tfin', collectorNumber: '25' };
@@ -84,16 +84,14 @@ describe('including token copies in a print list', () => {
       expect(paired.printingOverrides[0].tokenBacks).toEqual([{ ...override(another), quantity: 1 }]);
     }
   });
-  it('retains same-name printings as distinct exact rows through review, draft restore and creation recovery', () => {
+  it('retains same-name printings as distinct exact rows through review and exact creation recovery', () => {
     const { text, printingOverrides } = addPrintTokens('', [selection(token, 3), selection(other)], []);
     expect(text).toBe('3 Treasure (tfin) [25]\n1 Treasure (tfin) [26]');
     expect(printTokenSourceCards(text, false)).toHaveLength(2);
     expect(printingOverrides).toEqual([override(token), override(other)]);
     const draft = { listName: 'Tokens', cardText: text, printingOverrides, includeSideboard: false };
     const intent = { ...draft, mode: 'adhoc', artSource: 'scryfall', expectedPlanHash: 'a'.repeat(64), idempotencyKey: 'a'.repeat(48), queueOnReady: false, replacePrintings: false };
-    for (const [loader, source] of [[loadStandalonePrintDraft, draft], [loadPrintCreationIntent, intent]]) {
-      expect(loader({ getItem: () => JSON.stringify(source) }, 'key')).toMatchObject(draft);
-    }
+    expect(loadPrintCreationIntent({ getItem: () => JSON.stringify(intent) }, 'key')).toMatchObject(draft);
   });
 
   it('appends to the mainboard after sideboard and keeps existing artwork and printings', () => {

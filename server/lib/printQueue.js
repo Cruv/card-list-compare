@@ -198,6 +198,11 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
   const color = foilProfileOptions(printPreset, request);
   if (typeof request.expectedPlanHash !== 'string' || !/^[a-f0-9]{64}$/.test(request.expectedPlanHash)) throw printError('Preview the print plan before creating a job');
   if (request.queueOnReady !== undefined && typeof request.queueOnReady !== 'boolean') throw printError('queueOnReady must be true or false');
+  const latestId = request.expectedLatestSnapshotId;
+  if (latestId !== undefined && (!deckId || !['full', 'changes'].includes(request.mode)
+    || request.targetSnapshotId !== undefined || !Number.isSafeInteger(latestId) || latestId < 1)) {
+    throw printError('Supply either a historical target or a reviewed latest snapshot for a deck print request.');
+  }
   const requestHash = sha256(json({ deckId, expectedPlanHash: request.expectedPlanHash, queueOnReady: !!request.queueOnReady,
     ...(paperSize === 'letter' ? {} : { paperSize }), ...(printPreset ? { printPreset } : {}),
     ...(registrationMarks ? {} : { registrationMarks }), ...guides, ...color }));
@@ -209,6 +214,11 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
   // receipt after that await before inserting or consuming pending-job capacity.
   const concurrent = replayPrintRequest(userId, requestKey, requestHash);
   if (concurrent) return concurrent;
+  if (latestId !== undefined && (plan.target.id !== latestId || get(
+    'SELECT id FROM deck_snapshots WHERE tracked_deck_id = ? ORDER BY created_at DESC, id DESC LIMIT 1', [deckId],
+  )?.id !== latestId)) {
+    throw printError('The latest snapshot changed. Review the updated list before generating a batch.', 409);
+  }
   if (plan.planHash !== request.expectedPlanHash) throw printError('Snapshots or artwork changed after preview. Review a fresh plan.', 409);
   if (!plan.totalCopies) throw printError(plan.mode === 'tokens' ? 'Select tokens to print first' : 'This comparison has no copies to print');
   if (!plan.readyToGenerate) throw printError(`Review the missing or unsupported artwork before generating: ${plan.resolvedCards.filter(card => card.errors.length).map(card => `${card.displayName}: ${card.errors.join('; ')}`).join(', ')}`);
