@@ -731,7 +731,7 @@ export default function DeckPage({ deckId, initialPrintJobId }) {
 
       {/* Header */}
       <div className="deck-page-hero">
-        <DeckArtwork imageUri={coverFor(commanders[0])} className="deck-page-cover" />
+        <DeckArtwork imageUri={coverFor(deck)} className="deck-page-cover" />
         <div className="deck-page-header">
         <span className="deck-page-eyebrow">{sourceName === 'Archidekt' && deck.source_type === 'manual' ? 'Manual deck' : sourceName} · Deck workspace</span>
         <div className="deck-page-header-top">

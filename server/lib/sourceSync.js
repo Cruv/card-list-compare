@@ -1,8 +1,8 @@
 import { get, run, transaction } from '../db.js';
 import { latestSnapshot, structuredCards, textHash } from './structuredSnapshots.js';
 import { fetchDeck } from './archidekt.js';
-import { archidektToText, formatDeckCardLine } from './deckToText.js';
-import { archidektLineupKey, keepArchidektLocalPrintings } from './archidektLineup.js';
+import { archidektCoverUrl, archidektToText, formatDeckCardLine } from './deckToText.js';
+import { archidektLineupKey, reconcileArchidektPrintings } from './archidektLineup.js';
 import { enrichDeckText } from './enrichDeckText.js';
 import { pruneSnapshots } from './pruneSnapshots.js';
 import { matchesPrintedCard } from '../../src/lib/printingMetadata.js';
@@ -97,48 +97,61 @@ function saveRow(deckId, values) {
 
 // Re-read the latest snapshot after the fetch. Archidekt advances history when
 // its source changes. Other providers stage changes when the local deck diverges.
-export function observeSource(userId, deckId, { rawText, text, name, commanders = [] }) {
+export function observeSource(userId, deckId, { rawText, text, name, commanders = [], sourceCoverUrl, preferSourcePrintings = false }) {
   return transaction(() => {
     const deck = ownedDeck(userId, deckId);
     const current = latestSnapshot(deckId);
     const previous = sourceRow(deckId);
     const checkedAt = new Date().toISOString();
     const isArchidekt = deck.source_type === 'archidekt';
-    const sourceKey = isArchidekt ? archidektLineupKey : sourceTextKey;
-    const sameSource = previous?.base_raw_text != null && sourceKey(rawText) === sourceKey(previous.base_raw_text);
-    const currentMatchesSource = current != null && sourceKey(current.deck_text) === sourceKey(text);
+    const coverChanged = isArchidekt && sourceCoverUrl !== undefined && sourceCoverUrl !== deck.source_cover_url;
+    if (coverChanged) run('UPDATE tracked_decks SET source_cover_url = ? WHERE id = ?', [sourceCoverUrl, deckId]);
+    const sameSource = previous?.base_raw_text != null && sourceTextKey(rawText) === sourceTextKey(previous.base_raw_text);
     const followsBase = previous?.base_text != null && sourceTextKey(current?.deck_text ?? null) === sourceTextKey(previous.base_text);
-    const publish = isArchidekt
-      ? !current || !sameSource
-      : !previous?.pending && (!current || (!sameSource && followsBase));
-    const acknowledge = publish || (!isArchidekt && currentMatchesSource);
-    const pending = !isArchidekt && !sameSource && !acknowledge;
-    const changed = publish && !currentMatchesSource;
     let publishedText = text;
-    if (isArchidekt && current) {
-      publishedText = changed
-        ? keepArchidektLocalPrintings(current.deck_text, text, previous?.base_raw_text)
-        : current.deck_text;
+    let baseText = previous?.base_text ?? null;
+    let changed, acknowledge;
+    let updateCommanders = true;
+    if (isArchidekt) {
+      const lineup = archidektLineupKey(rawText);
+      const sourceRosterChanged = previous?.base_raw_text == null || (!sameSource && archidektLineupKey(previous.base_raw_text) !== lineup);
+      const replaceRoster = sourceRosterChanged && (!current || archidektLineupKey(current.deck_text) !== lineup);
+      updateCommanders = sourceRosterChanged;
+      const reconcile = saved => reconcileArchidektPrintings(saved, rawText, text, previous?.base_raw_text,
+        { replaceRoster, sourceRosterChanged, preferSourcePrintings });
+      if (current) publishedText = !sameSource || preferSourcePrintings ? reconcile(current.deck_text) : current.deck_text;
+      changed = !current || publishedText !== current.deck_text;
+      acknowledge = !sameSource || preferSourcePrintings;
+      // A printing update can touch a local deck with added, cut or moved cards.
+      // Update its source baseline separately so those edits still show as local.
+      if (acknowledge) baseText = !sourceRosterChanged && baseText != null && !followsBase ? reconcile(baseText) : publishedText;
+    } else {
+      const currentMatchesSource = current != null && sourceTextKey(current.deck_text) === sourceTextKey(text);
+      const publish = !previous?.pending && (!current || (!sameSource && followsBase));
+      acknowledge = publish || currentMatchesSource;
+      changed = publish && !currentMatchesSource;
+      if (acknowledge) baseText = publishedText;
     }
+    const pending = !isArchidekt && !sameSource && !acknowledge;
     if (changed) {
       run("INSERT INTO deck_snapshots (tracked_deck_id,deck_text,nickname) VALUES (?,?,?)", [deckId, publishedText, `${deck.source_type} source`]);
       const sourceHadCommander = previous?.base_raw_text && parse(previous.base_raw_text).commanders.length > 0;
-      const savedCommanders = commanders.length || sourceHadCommander ? JSON.stringify(commanders) : deck.commanders;
+      const savedCommanders = updateCommanders && (commanders.length || sourceHadCommander) ? JSON.stringify(commanders) : deck.commanders;
       run('UPDATE tracked_decks SET deck_name = ?, commanders = ? WHERE id = ?',
         [name || deck.deck_name, savedCommanders, deckId]);
       pruneSnapshots(deckId);
     }
     saveRow(deckId, {
       base_raw_text: isArchidekt || acknowledge ? rawText : previous?.base_raw_text ?? null,
-      base_text: acknowledge ? publishedText : previous?.base_text ?? null,
+      base_text: baseText,
       source_raw_text: rawText, source_text: text, pending: Number(pending), checked_at: checkedAt,
     });
     run('UPDATE tracked_decks SET last_refreshed_at = datetime("now") WHERE id = ?', [deckId]);
     const sourceSync = sourceSyncState(userId, deckId);
-    return { changed, pendingReview: sourceSync.pending, sourceSync,
+    return { changed, coverChanged, pendingReview: sourceSync.pending, sourceSync,
       message: sourceSync.pending ? 'The provider changed. Review the source without replacing your current deck.'
-        : sourceSync.status === 'local_changes' ? 'The source is unchanged. Your local changes are preserved.'
-          : changed ? 'New provider snapshot saved' : 'Deck is up to date',
+        : changed ? 'New provider snapshot saved'
+          : sourceSync.status === 'local_changes' ? 'Your local changes are preserved.' : 'Deck is up to date',
       previousText: current?.deck_text ?? null, deckText: latestSnapshot(deckId)?.deck_text ?? null };
   });
 }
@@ -168,7 +181,7 @@ export function preservesSourceIdentity(rawText, enrichedText) {
 // sql.js has one writer process. Serializing the entire fetch per deck also
 // prevents a slow older request from becoming the newest upstream observation.
 const refreshes = new Map();
-export function refreshArchidektDeck(userId, deckId) {
+export function refreshArchidektDeck(userId, deckId, { preferSourcePrintings = false } = {}) {
   const key = `${userId}:${deckId}`;
   const task = (refreshes.get(key) || Promise.resolve()).catch(() => {}).then(async () => {
     try {
@@ -192,20 +205,20 @@ export function refreshArchidektDeck(userId, deckId) {
             { quantity: entry.quantity, displayName: name, setCode: set, collectorNumber: collector, isFoil: entry.modifier === 'Foil' });
       })) fail(502, 'invalid_source_response', 'Archidekt returned an incomplete deck. Your current deck is preserved.');
       const { text, commanders } = archidektToText(data);
-      observation = { rawText: text, commanders, name: data.name };
+      observation = { rawText: text, commanders, name: data.name, sourceCoverUrl: archidektCoverUrl(data) };
     } else {
       const link = trackedDeckSourceLink(deck);
       if (!link || link.provider !== deck.source_type) fail(409, 'source_identity_conflict');
       observation = await fetchTrackedProviderSource(link);
     }
-    const { rawText, commanders, name } = observation;
+    const { rawText } = observation;
     const baseline = sourceRow(deckId)?.base_text ?? latestSnapshot(deckId)?.deck_text ?? null;
     let text = rawText;
     try {
       const enriched = deck.source_type === 'archidekt' ? await enrichDeckText(rawText, baseline) : rawText;
       if (preservesSourceIdentity(rawText, enriched)) text = enriched;
     } catch { /* preserve the fetched text */ }
-    const result = observeSource(userId, deckId, { rawText, text, name, commanders });
+    const result = observeSource(userId, deckId, { ...observation, text, preferSourcePrintings });
     recordSourceTrackingStatus(userId, deckId, 'tracked', result.pendingReview ? 'Provider changes are waiting for source review. Your current deck is preserved.' : 'CLC is tracking this provider source.');
     return { ...result, sourceSync: sourceSyncState(userId, deckId) };
     } catch (error) {

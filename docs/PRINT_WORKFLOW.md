@@ -20,7 +20,7 @@ everything instead. Search filters in the changelog do not change this input. Ev
 identical comparison can open review and switch to the full list.
 
 The handoff survives sign-in in the same browser tab and is isolated from other signed-in
-accounts. If a saved draft exists, choose whether to use the compared lists or keep the
+accounts. If a draft is open in Print, choose whether to use the compared lists or keep the
 draft; an unresolved batch request must be recovered before replacing its input. The
 comparison becomes a standalone batch, with no new deck or snapshot. Both raw texts and
 the comparison mode are frozen privately with the job; public summaries expose hashes.
@@ -34,9 +34,10 @@ same card-list format as Compare. Paste in the text box and keep editing, or cho
 **Review import** to check how CLC reads the text. Include the sideboard when wanted, review the Scryfall
 front/back artwork, then **Generate PDFs** or **Generate & print**.
 
-The browser remembers each signed-in account’s unfinished list. Choose **Start new list** in
-Prepare or Batches to discard the current list and its extras, including a previous draft
-offered for restoration. The new list uses your saved paper default. To keep the imported
+Leaving Print, reloading or closing its browser tab clears the unfinished selection, including
+extra cards, tokens, skipped cards and batch-only artwork choices. Each open tab has its own
+working list. Choose **Start new list** in Prepare or Batches to clear it during the same visit.
+A new list uses your saved paper default. To keep the imported
 list and remove only its additions, open **Add extra cards** and choose **Clear extra cards**. Recover any pending
 batch creation before starting over.
 
@@ -55,7 +56,8 @@ explicit reload confirmation below. Separate batches never share a sheet.
 
 Open **Print → Print a card list** for an ad-hoc list or **Deck → Print** for a saved deck.
 Each has **Prepare** and **Batches** views. Prepare contains Choose cards and Review;
-switching to Batches preserves the draft and any uncertain request. Batches is scoped to
+switching to Batches preserves the draft for the current visit. Once CLC confirms batch creation,
+Prepare starts a fresh selection. An uncertain creation request remains recoverable across visits. Batches is scoped to
 that deck or the account's standalone print lists. **Print → Printer** consolidates all
 batch statuses across both sources: saved PDFs, jobs waiting in CLC, passes at Epson and
 completed, failed or canceled records. Administrators see every user's summaries; other
@@ -95,9 +97,10 @@ In a saved deck’s **Print** tab, choose **Tokens only** under **What to print*
 select the tokens for the target snapshot. The batch includes just those copies,
 appears in the deck’s batch history, and skips ManaSync inventory confirmation.
 
-In a saved deck, Choose a whole snapshot or changes between an
-explicit baseline and target. The paper-deck marker is the default baseline when present;
-“latest” is resolved to a specific snapshot during review. Sideboards are optional and off
+In a saved deck, choose **Whole snapshot** or **Changes between snapshots**. The paper-deck
+marker is the default baseline when present. Both modes use the exact target printings.
+**Latest snapshot** is checked again at generation. If another version has arrived,
+review the updated list or explicitly select the older version to print its artwork. Sideboards are optional and off
 by default. **Review print list** resolves the selected printing and displays its actual
 front/back thumbnails, source, copy count and double-sided status. The preview shows the total
 copies and how many sheets print front-only or need a flip. Missing faces or unresolved printings block generation before a job is created. Then choose
@@ -273,8 +276,9 @@ must reload before saving; there is no unconditional-write fallback. These check
 rewrite artwork frozen in existing plans, jobs or PDFs.
 
 Archidekt URL imports and newly added tracked copies use the Archidekt set and
-collector number. A tracked lineup update carries forward the saved printing and artwork
-for retained copies. The default Scryfall source resolves the exact printing, including
+collector number. **Check for updates** and **Refresh all** also apply the current
+Archidekt set, collector number and finish to matching saved copies. Background checks
+update retained copies when their printing or finish changes on Archidekt. The default Scryfall source resolves the exact printing, including
 paired DFC faces. An unavailable exact printing blocks preparation. A reviewed **Pick art**
 override takes precedence.
 
@@ -286,7 +290,9 @@ lineup becomes a separate digital snapshot. In changes mode, an art-only swap re
 replacement copies only when **Replace copies when the set or printing changes** is enabled.
 
 The preview includes a plan hash covering resolved printing IDs, face URLs and saved MPC
-identifiers. Creating a job revalidates those selections and pins source/target IDs,
+identifiers. For a reviewed Scryfall face, the image cache also checks the printing ID,
+front or back face, and full image URL so an older scan cannot replace the reviewed art.
+Creating a job revalidates those selections and pins source/target IDs,
 complete deck texts and the reviewed faces; a changed preview is rejected. Generation uses
 the pinned selections without performing another artwork lookup. A thumbnail transport
 failure can be retried separately; source download failures still stop PDF publication. An idempotency key identifies a

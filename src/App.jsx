@@ -31,10 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.78.0';
+const APP_VERSION = '2.78.1';
 const WHATS_NEW = [
-  'Build a Commander reference from the full EDHREC heatmap',
-  'Compare its card choices with the EDHREC average before saving',
+  'Refresh your deck cover and card printings from Archidekt',
+  'Start each Print visit with a fresh card selection',
 ];
 
 function getResetToken() {

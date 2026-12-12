@@ -37,6 +37,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   await rm(work, { recursive: true, force: true });
 });
 
@@ -63,6 +64,9 @@ it('reviews, freezes and recovers both printed faces of an originally single-sid
   expect(plan.resolvedCards[0]).toMatchObject({ isPaperToken: true, isDFC: true, faceNames: ['Soldier', 'Soldier'],
     imageUrls: { front, back: front }, faces: [{ face: 'front', status: 'ready' }, { face: 'back', status: 'ready' }] });
 
+  vi.stubEnv('IMAGE_CACHE_DIR', join(work, 'cache'));
+  vi.resetModules();
+  (await import('./imageCache.js')).initImageCache();
   const original = join(work, 'original');
   fetchFixture.mockClear();
   const copies = await preparePrintImages(plan, original);

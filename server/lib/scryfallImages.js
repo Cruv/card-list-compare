@@ -327,7 +327,7 @@ async function downloadImages(cards, cache, progressCallback, signal) {
     // set/collector key. Old persistent cache keys cannot prove that identity.
     const pairedBackId = card.meldBack?.id || card.faces?.find(face => face.face === 'back' && face.sourceFace === 'front')?.identifier;
     const exactFrontId = card.requestedScryfallId || (card.meldBack && card.scryfallId);
-    const cardCache = exactFrontId || pairedBackId ? null : cache;
+    const legacyCache = card.faces || exactFrontId || pairedBackId ? null : cache;
     const buffers = {};
     const formats = {};
     let allCached = true;
@@ -336,16 +336,25 @@ async function downloadImages(cards, cache, progressCallback, signal) {
       const cacheFace = face === 'back' ? 'back' : null;
       const url = card.imageUrls?.[face];
       const printingId = (face === 'back' && pairedBackId) || exactFrontId;
-      const sessionKey = printingId ? `${printingId}:${url}` : url;
+      // Print reviews bind an actual provider face to its exact scan URL. A
+      // paired token back can reuse that token's front even across different jobs.
+      const reviewed = card.faces?.find(item => item.face === face && item.source === 'scryfall');
+      // Existing plans repeat a one-faced token's front URL for both sides.
+      const repeatFront = face === 'back' && card.tokenSides === 'both' && !card.tokenBack && !!url
+        && card.faceNames?.length === 2 && card.faceNames[0] === card.faceNames[1] && url === card.imageUrls.front;
+      const providerFace = reviewed?.sourceFace || (repeatFront ? 'front' : face);
+      const reviewedIdentity = reviewed?.identifier && JSON.stringify([reviewed.identifier, providerFace, url]);
+      const sessionKey = reviewedIdentity || (printingId ? `${printingId}:${url}` : url);
       try {
         if (!url) throw new Error('No image URL available');
         const availableBytes = MAX_JOB_IMAGE_BYTES - uniqueBytes;
         if (availableBytes <= 0 && !sessionCache.has(sessionKey)) throw resourceLimitError('Image data exceeds 256 MiB per job; download a smaller batch');
         let buffer = sessionCache.get(sessionKey);
         const inSession = !!buffer;
-        if (!buffer && cardCache) buffer = card.setCode && card.collectorNumber
-          ? cardCache.getCachedImage(card.setCode, card.collectorNumber, cacheFace, availableBytes)
-          : cardCache.getCachedImageByName(card.displayName, cacheFace, availableBytes);
+        if (!buffer && reviewedIdentity) buffer = cache?.getCachedReviewedImage(reviewedIdentity, availableBytes);
+        if (!buffer && legacyCache) buffer = card.setCode && card.collectorNumber
+          ? legacyCache.getCachedImage(card.setCode, card.collectorNumber, cacheFace, availableBytes)
+          : legacyCache.getCachedImageByName(card.displayName, cacheFace, availableBytes);
         // Old caches could contain successful HTTP error pages. Treat them as misses.
         let format = inSession ? sessionFormats.get(sessionKey) : imageFormat(buffer);
         if (!format) buffer = null;
@@ -361,9 +370,10 @@ async function downloadImages(cards, cache, progressCallback, signal) {
             buffer = await fetchSingleImage(url, availableBytes, { signal });
           }
           format = imageFormat(buffer);
-          if (cardCache) {
-            if (card.setCode && card.collectorNumber) cardCache.cacheImage(card.setCode, card.collectorNumber, cacheFace, buffer);
-            else cardCache.cacheImageByName(card.displayName, cacheFace, buffer);
+          if (reviewedIdentity) cache?.cacheReviewedImage(reviewedIdentity, buffer);
+          else if (legacyCache) {
+            if (card.setCode && card.collectorNumber) legacyCache.cacheImage(card.setCode, card.collectorNumber, cacheFace, buffer);
+            else legacyCache.cacheImageByName(card.displayName, cacheFace, buffer);
           }
         }
         if (!inSession) {

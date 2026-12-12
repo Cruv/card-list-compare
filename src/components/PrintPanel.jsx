@@ -14,7 +14,7 @@ import PrintFoilProfileSelect from './PrintFoilProfileSelect';
 import PrintRegenerationDialog from './PrintRegenerationDialog';
 import PrintListReview from './PrintListReview';
 import PrintQueue from './PrintQueue';
-import { batchDetailRefresh, loadPrintCreationIntent, loadStandalonePrintDraft, saveStandaloneDraftReplacement, printArtOverridesAfterSave, printCreationRequestKey, printReviewReady, printReviewSummary, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, rejectedPrintCreation, waitingPrintArtifact } from '../lib/printReview';
+import { batchDetailRefresh, loadPrintCreationIntent, discardLegacyPrintListDrafts, clearResolvedPrintCreationIntent, printArtOverridesAfterSave, printCreationRequestKey, printReviewReady, printReviewSummary, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, rejectedPrintCreation, waitingPrintArtifact } from '../lib/printReview';
 import { CROWNED_A4_PORTRAIT_SIX_PRESET, PRINT_PAPER, availablePrintFoilProfiles, availablePrintPaperChoices, foilProfileLabel, isCrownedPrintPreset, isDahlePrintPreset, isPortraitPrintPreset, loadDefaultPrintPaper, newPrintPaperChoice, printMarksLabel, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, selectAvailablePrintPaper, stationPaperChoice } from '../lib/printPaper';
 import { useAuth } from '../context/AuthContext';
 import './PrintPanel.css';
@@ -84,53 +84,61 @@ function draftPaperOptions(paper, dahleCutGuides) {
   return paper ? { ...printPaperRequest(paper), ...(isDahlePrintPreset(paper) ? { dahleCutGuides } : {}) } : {};
 }
 
-export default function PrintPanel({ deck, snapshots = [], standalone = false, initialComparison, onComparisonConsumed, initialJobId, onDeckChanged, onStartNewList }) {
+export default function PrintPanel(props) {
+  const [visit, setVisit] = useState(0);
+  useEffect(() => {
+    // Browser Back can revive the entire document after leaving the site.
+    const onShow = event => { if (event.persisted) setVisit(current => current + 1); };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, []);
+  return <PrintWorkspace key={visit} {...props} />;
+}
+
+function PrintWorkspace({ deck, snapshots = [], standalone = false, initialComparison, onComparisonConsumed, initialJobId, onDeckChanged, onStartNewList }) {
   const { user } = useAuth();
   const deckId = deck?.id;
   const requestStorageKey = `clc-print-job-request:${user.id}:${standalone ? 'adhoc' : deckId}`;
-  const draftStorageKey = `clc-print-list-draft:${user.id}`;
   const paperDefaultKey = `clc-print-paper-default:${user.id}`;
   const [storedRequest] = useState(() => loadPrintCreationIntent(localStorage, requestStorageKey));
-  const [storedDraft] = useState(() => standalone ? loadStandalonePrintDraft(localStorage, draftStorageKey) : null);
-  const [autoComparison] = useState(() => standalone && initialComparison && !storedRequest && !storedDraft?.cardText?.trim() && !storedDraft?.additionalCardText?.trim() ? initialComparison : null);
+  const [autoComparison] = useState(() => standalone && !storedRequest ? initialComparison : null);
   const [handledComparisonId, setHandledComparisonId] = useState(autoComparison?.id ?? null);
-  const [comparison, setComparison] = useState(storedRequest ? storedRequest.comparison ?? null : autoComparison?.comparison ?? storedDraft?.comparison ?? null);
-  const [listName, setListName] = useState(storedRequest?.listName ?? autoComparison?.listName ?? storedDraft?.listName ?? '');
-  const [cardText, setCardText] = useState(storedRequest?.cardText ?? autoComparison?.cardText ?? storedDraft?.cardText ?? '');
-  const recoveryStorageKey = `clc-print-list-previous-draft:${user.id}`;
-  const [previousDraft, setPreviousDraft] = useState(() => standalone ? loadStandalonePrintDraft(localStorage, recoveryStorageKey) : null);
+  const [comparison, setComparison] = useState(storedRequest?.comparison ?? autoComparison?.comparison ?? null);
+  const [listName, setListName] = useState(storedRequest?.listName ?? autoComparison?.listName ?? '');
+  const [cardText, setCardText] = useState(storedRequest?.cardText ?? autoComparison?.cardText ?? '');
+  const [previousDraft, setPreviousDraft] = useState(null);
   const [confirmNewList, setConfirmNewList] = useState(false);
-  const [draftError, setDraftError] = useState('');
   const storedTokenRequest = !standalone && storedRequest?.mode === 'tokens' ? storedRequest : null;
   const storedCardRequest = storedTokenRequest ? null : storedRequest;
   const [tokensOnly, setTokensOnly] = useState(!!storedTokenRequest);
-  const [deckMode, setDeckMode] = useState(standalone ? 'adhoc' : deck.paper_snapshot_id ? 'changes' : 'full');
+  const defaultDeckMode = standalone ? 'adhoc' : deck.paper_snapshot_id ? 'changes' : 'full';
+  const [deckMode, setDeckMode] = useState(storedCardRequest?.mode ?? defaultDeckMode);
   const mode = tokensOnly ? 'tokens' : deckMode;
-  const [deckTarget, setDeckTarget] = useState('latest');
+  const [deckTarget, setDeckTarget] = useState(String(storedCardRequest?.targetSnapshotId ?? 'latest'));
   const [tokenTarget, setTokenTarget] = useState(storedTokenRequest ? String(storedTokenRequest.targetSnapshotId) : 'latest');
   const target = tokensOnly ? tokenTarget : deckTarget;
   const setTarget = tokensOnly ? setTokenTarget : setDeckTarget;
-  const [baseline, setBaseline] = useState(String(deck?.paper_snapshot_id || snapshots[1]?.id || ''));
-  const [artSource, setArtSource] = useState('scryfall');
+  const defaultBaseline = String(deck?.paper_snapshot_id || snapshots[1]?.id || '');
+  const [baseline, setBaseline] = useState(storedCardRequest?.baselineSnapshotId ? String(storedCardRequest.baselineSnapshotId) : defaultBaseline);
+  const [artSource, setArtSource] = useState(storedCardRequest?.artSource ?? 'scryfall');
   const [defaultPaper, setDefaultPaper] = useState(() => loadDefaultPrintPaper(localStorage, paperDefaultKey));
-  const savedPaper = storedRequest?.paperSize ? storedRequest : storedDraft;
-  const [paperOverride, setPaperOverride] = useState(savedPaper?.paperSize ? newPrintPaperChoice(printPaperChoice(savedPaper)) : null);
-  const [registrationMarks, setRegistrationMarks] = useState(() => (storedCardRequest ?? storedDraft)?.registrationMarks ?? true);
-  const [dahleCutGuides, setDahleCutGuides] = useState(() => storedRequest ? storedRequest.dahleCutGuides === true : storedDraft?.dahleCutGuides ?? true);
-  const [foilProfile, setFoilProfile] = useState(() => (storedRequest ?? storedDraft)?.foilProfile);
-  const [deckSideboard, setDeckSideboard] = useState(standalone ? storedRequest?.includeSideboard ?? storedDraft?.includeSideboard ?? false : false);
+  const [paperOverride, setPaperOverride] = useState(storedRequest?.paperSize ? newPrintPaperChoice(printPaperChoice(storedRequest)) : null);
+  const [registrationMarks, setRegistrationMarks] = useState(() => storedCardRequest?.registrationMarks ?? true);
+  const [dahleCutGuides, setDahleCutGuides] = useState(() => storedRequest ? storedRequest.dahleCutGuides === true : true);
+  const [foilProfile, setFoilProfile] = useState(() => storedRequest?.foilProfile);
+  const [deckSideboard, setDeckSideboard] = useState(storedCardRequest?.includeSideboard ?? false);
   const [tokenSideboard, setTokenSideboard] = useState(storedTokenRequest?.includeSideboard ?? false);
   const includeSideboard = tokensOnly ? tokenSideboard : deckSideboard;
   const setIncludeSideboard = tokensOnly ? setTokenSideboard : setDeckSideboard;
-  const [replacePrintings, setReplacePrintings] = useState(storedRequest?.replacePrintings ?? storedDraft?.replacePrintings ?? false);
-  const [excludeBasicLands, setExcludeBasicLands] = useState(storedCardRequest ? storedCardRequest.excludeBasicLands ?? false : storedDraft?.excludeBasicLands ?? true);
+  const [replacePrintings, setReplacePrintings] = useState(storedRequest?.replacePrintings ?? false);
+  const [excludeBasicLands, setExcludeBasicLands] = useState(storedCardRequest ? storedCardRequest.excludeBasicLands ?? false : true);
   const extraEditOnFocus = useRef(null);
   const sourceImportUndo = useRef(null);
   const [sourceUndoRevision, setSourceUndoRevision] = useState(0);
-  const [additionalCardText, setAdditionalCardText] = useState(storedCardRequest?.additionalCardText ?? storedDraft?.additionalCardText ?? '');
-  const [excludedCards, setExcludedCards] = useState(storedCardRequest?.excludedCards ?? storedDraft?.excludedCards ?? []);
-  const [removedCards, setRemovedCards] = useState(storedDraft?.removedCards ?? []);
-  const [printingOverrides, setPrintingOverrides] = useState(storedCardRequest?.printingOverrides ?? storedDraft?.printingOverrides ?? []);
+  const [additionalCardText, setAdditionalCardText] = useState(storedCardRequest?.additionalCardText ?? '');
+  const [excludedCards, setExcludedCards] = useState(storedCardRequest?.excludedCards ?? []);
+  const [removedCards, setRemovedCards] = useState([]);
+  const [printingOverrides, setPrintingOverrides] = useState(storedCardRequest?.printingOverrides ?? []);
   const [savedTokenDraft, setTokenDraft] = useState(() => storedTokenRequest ? {
     ...EMPTY_TOKEN_DRAFT, snapshotId: storedTokenRequest.targetSnapshotId, text: storedTokenRequest.additionalCardText,
     printingOverrides: storedTokenRequest.printingOverrides ?? [], excludedCards: storedTokenRequest.excludedCards ?? [],
@@ -172,6 +180,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   const [recordError, setRecordError] = useState(null);
   const stagedJobsRef = useRef(new Set());
   const requestRef = useRef(storedRequest);
+  const recoveringOtherReview = useRef(false);
   const revisionRef = useRef(0);
   const creationPending = !!pendingRequest;
   const targetId = target === 'latest' ? snapshots[0]?.id : Number(target);
@@ -196,13 +205,17 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   const draftPaper = paperOverride ?? ((!dahleCutGuides || foilProfile) && isDahlePrintPreset(defaultPaper) ? defaultPaper : null);
   const draftFoilProfile = isDahlePrintPreset(draftPaper) ? foilProfile : undefined;
   const canQueueSelectedPaper = capabilities.canQueue && !manualPunch;
-  const needsReview = reviewDirty || (!tokensOnly && !!pendingArt.length) || (tokensOnly && !!plan && plan.target?.id !== targetId) || (!!plan
+  // A preview can see a newer server snapshot than the deck page has loaded.
+  // Only mark it stale here if it is known to be below the latest in the list.
+  const latestTargetChanged = !standalone && !tokensOnly && target === 'latest' && !!plan?.target
+    && snapshots.some((snapshot, index) => index > 0 && snapshot.id === plan.target.id);
+  const needsReview = latestTargetChanged || reviewDirty || (!tokensOnly && !!pendingArt.length) || (tokensOnly && !!plan && plan.target?.id !== targetId) || (!!plan
     && (selectedPaper !== printPaperChoice(plan) || selectedDahleCutGuides !== (plan.dahleCutGuides === true) || selectedFoilProfile !== plan.foilProfile));
   const stagedArt = tokensOnly ? [] : pendingArt;
   const deckArtChoices = stagedArt.filter(choice => choice.saveToDeck);
   const unavailableArtChoices = deckArtChoices.filter(choice => choice.unavailable);
   const selectedArtChoice = pendingArt.find(choice => choice.selectionKey === selectedArtCard?.selectionKey);
-  const newDeckVersionNeedsReview = (!tokensOnly && deckArtConflict) || (!!plan?.target && target !== 'latest' && Number(target) !== plan.target.id);
+  const newDeckVersionNeedsReview = latestTargetChanged || (!tokensOnly && deckArtConflict) || (!!plan?.target && target !== 'latest' && Number(target) !== plan.target.id);
   const canSaveArtToDeck = !standalone && !tokensOnly && !!plan?.target?.textHash && plan.target.id === snapshots[0]?.id
     && !newDeckVersionNeedsReview && selectedArtCard?.baseQuantity > 0;
   const reviewedPaper = PRINT_PAPER[printPaperChoice(plan)];
@@ -231,39 +244,31 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
   }, [initialJobId]);
 
   useEffect(() => {
-    if (!standalone) return;
-    try {
-      localStorage.setItem(draftStorageKey, JSON.stringify({ listName, cardText, comparison, replacePrintings, includeSideboard, excludeBasicLands, additionalCardText, excludedCards, removedCards, printingOverrides, registrationMarks, foilProfile: draftFoilProfile, ...draftPaperOptions(draftPaper, dahleCutGuides) }));
-      setDraftError('');
-      if (autoComparison && !autoConsumedRef.current) {
-        autoConsumedRef.current = true;
-        onComparisonConsumed?.(autoComparison.id);
-      }
-    } catch { setDraftError('This browser could not save your draft. Keep a copy of your card list before leaving this page.'); }
-  }, [standalone, draftStorageKey, listName, cardText, comparison, replacePrintings, includeSideboard, excludeBasicLands, additionalCardText, excludedCards, removedCards, printingOverrides, registrationMarks, draftPaper, draftFoilProfile, dahleCutGuides, autoComparison, onComparisonConsumed]);
+    discardLegacyPrintListDrafts(localStorage, user.id);
+  }, [user.id]);
+
+  useEffect(() => {
+    if (autoComparison && !autoConsumedRef.current) {
+      autoConsumedRef.current = true;
+      onComparisonConsumed?.(autoComparison.id);
+    }
+  }, [autoComparison, onComparisonConsumed]);
 
   function switchDraft(draft, comparisonId) {
     if (requestRef.current || busy) return;
     const nextPaper = draft.paperSize ? newPrintPaperChoice(printPaperChoice(draft)) : null;
     const current = { listName, cardText, comparison, replacePrintings, includeSideboard, excludeBasicLands, additionalCardText, excludedCards, removedCards, printingOverrides, registrationMarks, foilProfile: draftFoilProfile, ...draftPaperOptions(draftPaper, dahleCutGuides) };
-    const next = { listName: draft.listName || '', cardText: draft.cardText || '', comparison: draft.comparison || null,
-      replacePrintings: draft.replacePrintings ?? false, includeSideboard: draft.includeSideboard ?? false,
-      excludeBasicLands: draft.excludeBasicLands ?? true, additionalCardText: draft.additionalCardText || '',
-      excludedCards: draft.excludedCards || [], removedCards: draft.removedCards || [], printingOverrides: draft.printingOverrides || [],
-      registrationMarks: draft.registrationMarks ?? registrationMarks,
-      foilProfile: isDahlePrintPreset(nextPaper) ? draft.foilProfile : undefined,
-      ...draftPaperOptions(nextPaper, draft.dahleCutGuides ?? true) };
-    try { saveStandaloneDraftReplacement(localStorage, draftStorageKey, recoveryStorageKey, current, next); }
-    catch { setError('The browser could not save both drafts. Your current draft and compared lists are unchanged. Free browser storage and try again.'); return; }
-    setPreviousDraft(current);
+    setPreviousDraft(hasListContent ? current : null);
+    forgetSourceImportUndo();
+    extraEditOnFocus.current = null;
     revisionRef.current += 1;
     setListName(draft.listName || ''); setCardText(draft.cardText || ''); setComparison(draft.comparison || null);
     setReplacePrintings(draft.replacePrintings ?? false); setIncludeSideboard(draft.includeSideboard ?? false);
     setExcludeBasicLands(draft.excludeBasicLands ?? true); setAdditionalCardText(draft.additionalCardText || '');
     setExcludedCards(draft.excludedCards || []); setRemovedCards(draft.removedCards || []);
-    setPaperOverride(nextPaper); setRegistrationMarks(next.registrationMarks);
-    setDahleCutGuides(next.dahleCutGuides ?? true);
-    setFoilProfile(next.foilProfile);
+    setPaperOverride(nextPaper); setRegistrationMarks(draft.registrationMarks ?? registrationMarks);
+    setDahleCutGuides(draft.dahleCutGuides ?? true);
+    setFoilProfile(isDahlePrintPreset(nextPaper) ? draft.foilProfile : undefined);
     setPrintingOverrides(draft.printingOverrides || []); setPendingArt([]); setSelectedArtCard(null);
     setPlan(null); setEditingSource(true); setActiveView('prepare'); setFocusedJobId(null); setError(''); setNotice('');
     if (comparisonId) { setHandledComparisonId(comparisonId); onComparisonConsumed?.(comparisonId); }
@@ -274,12 +279,6 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     if (requestRef.current) return;
     if (loadPrintCreationIntent(localStorage, requestStorageKey)) {
       setError('A batch request is pending in this browser. Reload to recover it before starting a new list.');
-      return;
-    }
-    try {
-      saveStandaloneDraftReplacement(localStorage, draftStorageKey, recoveryStorageKey, null, null);
-    } catch {
-      setError('This browser could not clear your saved print list. Please try again.');
       return;
     }
     revisionRef.current += 1;
@@ -548,8 +547,8 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     if (requestRef.current || busy) return;
     change(setAdditionalCardText, text, true);
     const before = extraEditOnFocus.current ?? captureExtraEdit();
-    // Persist a keyboard clear immediately, even if the user reloads before
-    // blurring. A native Undo in the same edit can still restore its exact faces.
+    // Reconcile a keyboard clear before blur. A native Undo in the same edit
+    // can still restore its exact faces.
     if (!text.trim() || (before.erased && (inputType === 'historyUndo' || before.text === text))) {
       reconcileExtraEdit(before, text);
       before.erased = true;
@@ -637,7 +636,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
         nextExcludedCards = [...new Set(excludedCards.map(key => changes.get(key) ?? key))];
         // Record the completed save before the preview, which can fail independently.
         setPendingArt(previous => previous.filter(choice => !choice.saveToDeck));
-        setTarget(String(targetSnapshotId));
+        if (target !== 'latest') setTarget(String(targetSnapshotId));
         setPrintingOverrides(nextOverrides);
         setExcludedCards(nextExcludedCards);
         const savedMessage = result.changed ? 'Artwork saved together in a new deck version.' : 'This artwork is already saved in the deck.';
@@ -703,6 +702,38 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
     } finally { setBusy(false); }
   }
 
+  function clearSubmittedSelection(submittedMode) {
+    if (submittedMode === 'tokens') {
+      setTokenDraft(EMPTY_TOKEN_DRAFT);
+      setTokenPlan(null);
+      setTokenReviewDirty(false);
+      setTokenTarget('latest');
+      setTokenSideboard(false);
+      return;
+    }
+    setOrdinaryPlan(null);
+    setOrdinaryReviewDirty(false);
+    setListName('');
+    setCardText('');
+    setComparison(null);
+    setPreviousDraft(null);
+    setAdditionalCardText('');
+    setExcludedCards([]);
+    setRemovedCards([]);
+    setPrintingOverrides([]);
+    setPendingArt([]);
+    setDeckArtConflict(false);
+    setReplacePrintings(false);
+    setExcludeBasicLands(true);
+    setDeckSideboard(false);
+    setDeckTarget('latest');
+    setBaseline(defaultBaseline);
+    setDeckMode(defaultDeckMode);
+    setArtSource('scryfall');
+    extraEditOnFocus.current = null;
+    forgetSourceImportUndo();
+  }
+
   async function generate(queueOnReady) {
     if (!requestRef.current && (foilProfileUnavailable || needsReview || !printReviewReady(plan)
       || (queueOnReady && (!canQueueSelectedPaper || paperUnavailable)))) return;
@@ -713,18 +744,21 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       if (!requestRef.current) {
         const persisted = loadPrintCreationIntent(localStorage, requestStorageKey);
         if (persisted) {
+          // A different tab has a pending action. It may even be a physical
+          // queue request. Recovery requires its own explicit retry.
+          recoveringOtherReview.current = true;
           requestRef.current = persisted;
           setPendingRequest(persisted);
+          return;
         }
-      }
-      if (!requestRef.current) {
         const settings = { expectedPlanHash: plan.planHash, ...printPaperRequest(printPaperChoice(plan), plan), foilProfile: plan.foilProfile,
           registrationMarks: selectedRegistrationMarks, queueOnReady, idempotencyKey: printCreationRequestKey() };
         const request = tokensOnly ? { ...tokenPrintOptions(tokenDraft), ...settings } : standalone ? {
           mode: 'adhoc', listName, cardText, comparison: comparison || undefined, artSource: 'scryfall', includeSideboard, replacePrintings,
           excludeBasicLands, additionalCardText, excludedCards, printingOverrides, ...settings,
         } : {
-          mode, targetSnapshotId: plan.target.id, baselineSnapshotId: plan.source?.id,
+          mode, ...(target === 'latest' ? { expectedLatestSnapshotId: plan.target.id } : { targetSnapshotId: plan.target.id }),
+          baselineSnapshotId: plan.source?.id,
           artSource, includeSideboard, replacePrintings, excludeBasicLands, additionalCardText, excludedCards, printingOverrides, ...settings,
         };
         // Save before POST: a reload or lost response must recover this exact
@@ -739,20 +773,25 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       if (submitted.mode === 'tokens' && data.job.mode !== 'tokens') throw new Error('The server did not confirm a tokens-only batch. Retry the same request to recover it.');
       if (data.job.foilProfile !== submitted.foilProfile) throw new Error('The server did not confirm the saved foil color. Retry the same request to recover the batch.');
       setJobs(old => mergePrintJobs(old, [data.job], data.job.id));
-      setPlan(null);
-      setPaperOverride(null);
-      setDahleCutGuides(true);
-      setFoilProfile(undefined);
-      setEditingSource(false);
+      if (!recoveringOtherReview.current) {
+        clearSubmittedSelection(submitted.mode);
+        setRegistrationMarks(true);
+        setPaperOverride(null);
+        setDahleCutGuides(true);
+        setFoilProfile(undefined);
+        setEditingSource(false);
+      }
+      recoveringOtherReview.current = false;
       setFocusedJobId(data.job.id);
       setActiveView('batches');
-      try { localStorage.removeItem(requestStorageKey); } catch { /* A retained key safely replays the known batch after reload. */ }
+      clearResolvedPrintCreationIntent(localStorage, requestStorageKey, submitted.idempotencyKey);
       requestRef.current = null;
       setPendingRequest(null);
       setNotice(submitted.queueOnReady ? 'Batch created. The Mac will pick it up when its PDFs are ready.' : 'Batch created. Your PDFs will appear below.');
     } catch (err) {
       if (rejectedPrintCreation(err)) {
-        try { localStorage.removeItem(requestStorageKey); } catch { /* A retry remains the same rejected request. */ }
+        recoveringOtherReview.current = false;
+        clearResolvedPrintCreationIntent(localStorage, requestStorageKey, requestRef.current?.idempotencyKey);
         requestRef.current = null;
         setPendingRequest(null);
         setReviewDirty(true);
@@ -920,7 +959,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       {standalone && <button type="button" className="btn btn-secondary btn-sm" disabled={creationPending}
         onClick={() => hasDraftToClear ? setConfirmNewList(true) : startNewList()}>Start new list</button>}
     </div>
-    {confirmNewList && <ConfirmModal title="Start a new print list?" message="Clear this list, its extra cards and your previous draft from this browser? Saved batches will still be available in Batches." confirmLabel="Start new list" onConfirm={startNewList} onCancel={() => setConfirmNewList(false)} />}
+    {confirmNewList && <ConfirmModal title="Start a new print list?" message="Clear this list, its extra cards and any previous draft? Your saved batches will still be available in Batches." confirmLabel="Start new list" onConfirm={startNewList} onCancel={() => setConfirmNewList(false)} />}
 
     {incomingComparison && <section className="print-panel-confirmation" aria-label="Print compared lists">
       <h3>Print the lists you compared?</h3><p>{creationPending ? 'Resolve the pending batch below first. Your compared lists will wait here.' : 'Your current draft is still here. Use the compared lists and keep this draft available to restore, or continue your current list.'}</p>
@@ -932,7 +971,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
 
     {creationPending && <section className="print-panel-confirmation" aria-label="Recover print batch request">
       <h3>{busy ? 'Creating your batch…' : 'Checking your batch request'}</h3>
-      <p>{pendingRequest?.mode === 'adhoc' ? pendingRequest.listName.trim() || 'Print list' : `${pendingRequest.mode === 'tokens' ? 'Tokens only · ' : ''}Snapshot #${pendingRequest.targetSnapshotId}`} · {printPaperLabel(pendingRequest)}{selectedFoilProfile && ` · ${foilProfileLabel(selectedFoilProfile)}`}{(manualPunch || pendingRequest?.registrationMarks === false) && ` · ${printMarksLabel(pendingRequest)}`} · {pendingAction ? 'Generate and print' : 'Generate PDFs only'}.</p>
+      <p>{pendingRequest?.mode === 'adhoc' ? pendingRequest.listName.trim() || 'Print list' : `${pendingRequest.mode === 'tokens' ? 'Tokens only · ' : ''}Snapshot #${pendingRequest.targetSnapshotId ?? pendingRequest.expectedLatestSnapshotId}`} · {printPaperLabel(pendingRequest)}{selectedFoilProfile && ` · ${foilProfileLabel(selectedFoilProfile)}`}{(manualPunch || pendingRequest?.registrationMarks === false) && ` · ${printMarksLabel(pendingRequest)}`} · {pendingAction ? 'Generate and print' : 'Generate PDFs only'}.</p>
       <p>The result is not confirmed. Retry the saved request to recover the same batch without printing twice. Your card list stays locked until it is resolved.</p>
       <button className="btn btn-primary" type="button" disabled={busy} onClick={() => generate(pendingAction)}>Retry same batch request</button>
     </section>}
@@ -953,9 +992,8 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
         <label className="print-list-name">List name <span className="print-panel-meta">Optional · helps identify this batch at the printer</span><input type="text" value={listName} maxLength={120} placeholder="For example, Jin Sakai" onChange={event => change(setListName, event.target.value, true)} /></label>
         {!comparison && <p className="print-comparison-scope"><strong>Printing the whole list.</strong> Your basic-land and selection options apply below.</p>}
         <DeckInput label={comparison ? 'After list' : 'Cards to print'} value={cardText} onChange={replaceSourceText} onApplyImport={applySourceImport} importUndoRevision={sourceUndoRevision} />
-        <p className="print-panel-meta">Paste cards, use a file or import a deck URL. Up to 250 copies. Your draft saves in this browser.</p>
+        <p className="print-panel-meta">Paste cards, use a file or import a deck URL. Up to 250 copies. Leaving this Print page clears the unfinished list and its extra cards.</p>
         {cardText.length > 100000 && <p role="alert">This list is too large. Use at most 100,000 characters.</p>}
-        {draftError && <p role="status">{draftError}</p>}
       </fieldset> : <div className="print-panel-fields">
         <label>What to print<select value={mode} disabled={busy} onChange={e => choosePrintScope(e.target.value)}><option value="full">Whole snapshot</option><option value="changes">Changes between snapshots</option><option value="tokens">Tokens only</option></select></label>
         <label>Target version<select value={target} disabled={busy} onChange={e => change(setTarget, e.target.value)}><option value="latest">Latest snapshot</option>{snapshots.map(s => <option key={s.id} value={s.id}>{snapshotLabel(s)}</option>)}</select></label>
@@ -967,7 +1005,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       <button className={`btn ${tokensOnly ? 'btn-primary' : 'btn-secondary btn-sm'}`} type="button" disabled={busy || creationPending || (tokensOnly && !targetId)} onClick={openTokens}>{tokensOnly ? 'Choose tokens' : 'Add tokens'}</button>
       {!tokensOnly && artSource === 'saved-mpc' && <p className="print-panel-meta">Every face needs saved MPC art. Missing choices stop the batch.</p>}
       <div className="print-panel-actions">{(!tokensOnly || tokenDraft.text) && <button className={`btn ${tokensOnly ? 'btn-secondary' : 'btn-primary'}`} type="submit" disabled={busy || foilProfileUnavailable || (standalone ? !cardText.trim() || cardText.length > 100000 : !snapshots.length) || (mode === 'changes' && !baseline)}>{busy ? 'Checking artwork…' : 'Review print list'}</button>}{plan && <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => setEditingSource(false)}>Back to review</button>}</div>
-      {standalone && previousDraft?.cardText?.trim() && <details><summary>Previous draft</summary><p>{previousDraft.listName || 'Unnamed print list'} is saved in this browser.</p><button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => switchDraft(previousDraft)}>Restore previous draft</button></details>}
+      {standalone && previousDraft && <details><summary>Previous draft</summary><p>{previousDraft.listName || 'Unnamed print list'} is available while this Print page is open.</p><button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => switchDraft(previousDraft)}>Restore previous draft</button></details>}
     </form>}
 
     {plan && !editingSource && <section className="print-panel-card print-review-step" aria-label="Print list review">
@@ -983,7 +1021,7 @@ export default function PrintPanel({ deck, snapshots = [], standalone = false, i
       </div>
       {needsReview && <div className="print-panel-confirmation print-review-dirty" role="status">
         <strong>{stagedArt.length ? `${stagedArt.length} artwork ${stagedArt.length === 1 ? 'choice' : 'choices'} staged` : 'Changes need a fresh review.'}</strong>
-        <p>{!tokensOnly && deckArtConflict ? 'Review the latest deck to check your staged choices.'
+        <p>{latestTargetChanged ? 'A newer deck snapshot is available. Review its printings before generating.' : !tokensOnly && deckArtConflict ? 'Review the latest deck to check your staged choices.'
           : deckArtChoices.length ? 'Review updated list saves your staged deck choices together and refreshes this batch.'
           : 'Use Review updated list to see the latest artwork and counts.'}</p>
         {!!unavailableArtChoices.length && <p>Artwork choices are unavailable for {unavailableArtChoices.map(choice => choice.displayName).join(', ')}. <button type="button" className="print-text-button" disabled={busy || creationPending} onClick={() => change(setPendingArt, pendingArt.filter(choice => !choice.unavailable), true)}>Discard unavailable choices</button></p>}

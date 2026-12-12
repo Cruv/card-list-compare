@@ -559,57 +559,104 @@ export function rewriteDeckPrintings(text, choices, { includeSideboard = false }
   return parts.join('');
 }
 
-function rewritePrintingLine(line, parsed, { setCode, collectorNumber }) {
-  if (parsed.setCode === setCode && parsed.collectorNumber === collectorNumber) return line;
+// Source reconciliation can split one saved row across several exact printings.
+// Only the supplied one-based lines are rewritten, in their original syntax.
+export function rewriteDeckPrintingRows(text, replacements) {
+  if (!replacements.size) return text;
+  const parts = text.split(/(\r?\n)/);
+  if (isCSV(text)) {
+    const changed = rewriteCsvRows(parts, (index) => replacements.get(index / 2 + 1));
+    if (changed !== null) return parts.join('');
+  }
+  for (const [line, copies] of replacements) {
+    const index = (line - 1) * 2;
+    const original = parts[index];
+    const parsed = parseLine(original.trim());
+    const newline = parts[index + 1] || parts[index - 1] || '\n';
+    parts[index] = copies.map(copy => {
+      const line = rewritePrintingLine(original, parsed, copy);
+      const check = parseLine(line.trim());
+      if (!check || check.quantity !== copy.quantity || check.name !== parsed.name || check.setCode !== copy.setCode ||
+          check.collectorNumber !== copy.collectorNumber || check.isFoil !== copy.isFoil ||
+          check.isCommander !== parsed.isCommander || check.isSB !== parsed.isSB) {
+        throw new Error(`Check the printing and annotations for ${parsed.name} before refreshing. The current version was preserved.`);
+      }
+      return line;
+    }).join(newline);
+  }
+  return parts.join('');
+}
+
+function rewritePrintingLine(line, parsed, { setCode, collectorNumber, quantity = parsed.quantity, isFoil = parsed.isFoil }) {
+  if (parsed.setCode === setCode && parsed.collectorNumber === collectorNumber &&
+      parsed.quantity === quantity && parsed.isFoil === isFoil) return line;
   const trimmed = line.trimEnd();
   const prefix = trimmed.match(SB_PREFIX)?.[0] ?? trimmed.slice(0, trimmed.length - trimmed.trimStart().length);
   const card = trimmed.slice(prefix.length);
   const { text: body } = stripDecorations(card);
   const format = body.match(INDEXED_CARD_LINE);
-  // Bare names and the older no-header CSV syntax need a count and space to
-  // carry metadata under the shared card-line grammar.
   const nameAndQuantity = format
-    ? body.slice(0, format.indices[2][1]).trimEnd()
-    : `${parsed.quantity} ${body.match(LINE_PATTERNS[1])?.[2] ?? body}`;
-  const collector = format?.[5] ? collectorNumber : `[${collectorNumber}]`;
-  return `${prefix}${nameAndQuantity} (${setCode}) ${collector}${format?.[6] ?? ''}${card.slice(body.length)}${line.slice(trimmed.length)}`;
+    ? body.slice(0, format.indices[2][1]).trimEnd().replace(/^\d+/, value => quantity === parsed.quantity ? value : String(quantity))
+    : `${quantity} ${body.match(LINE_PATTERNS[1])?.[2] ?? body}`;
+  const edition = setCode ? ` (${setCode})` : '';
+  const collector = !collectorNumber ? '' : format?.[5] ? ` ${collectorNumber}` : ` [${collectorNumber}]`;
+  const finish = isFoil ? format?.[6] || ' *F*' : '';
+  return `${prefix}${nameAndQuantity}${edition}${collector}${finish}${card.slice(body.length)}${line.slice(trimmed.length)}`;
 }
 
-function rewriteCsvPrintings(parts, printingsBySelectionKey, includeSideboard) {
-  const headerIndex = parts.findIndex(line => line.trim());
-  const columns = csvColumns(parts[headerIndex]);
-  if (columns.nameIdx === -1) return null;
+function rewriteCsvPrintings(parts, choices, includeSideboard) {
+  return rewriteCsvRows(parts, (_index, card) => {
+    const choice = card && (!card.sideboard || includeSideboard) && choices.get(printCardKey(card.entry));
+    if (!choice || (choice.setCode === card.entry.setCode && choice.collectorNumber === card.entry.collectorNumber)) return;
+    return [{ ...card.entry, ...choice }];
+  });
+}
 
-  const appendedHeaders = [];
-  let { setIdx, collectorIdx } = columns;
-  if (setIdx === -1) {
-    setIdx = columns.width;
-    appendedHeaders.push('set code');
-  }
-  if (collectorIdx === -1) {
-    collectorIdx = columns.width + appendedHeaders.length;
-    appendedHeaders.push('collector number');
-  }
-  const appendedFields = appendedHeaders.map(() => '');
-  let changed = false;
-  for (let index = headerIndex + 2; index < parts.length; index += 2) {
-    const rawFields = [];
-    const card = csvCard(splitCsvLine(parts[index], rawFields), columns);
-    const printing = card && (!card.sideboard || includeSideboard)
-      ? printingsBySelectionKey.get(printCardKey(card.entry)) : undefined;
-    const replace = printing && (card.entry.setCode !== printing.setCode || card.entry.collectorNumber !== printing.collectorNumber);
-    const shiftExtraFields = appendedFields.length && rawFields.length > columns.width;
-    if (!replace && !shiftExtraFields) continue;
-    if (shiftExtraFields) rawFields.splice(columns.width, 0, ...appendedFields);
-    if (replace) {
-      rawFields[setIdx] = printing.setCode;
-      rawFields[collectorIdx] = printing.collectorNumber;
-      changed = true;
+function rewriteCsvRows(parts, replacementsForRow) {
+  const header = parts.findIndex(part => part.trim());
+  const columns = csvColumns(parts[header]);
+  if (columns.nameIdx === -1) return null;
+  const updates = new Map();
+  const appended = new Map();
+  const fields = [
+    ['setIdx', 'set code', 'setCode'], ['collectorIdx', 'collector number', 'collectorNumber'],
+    ['foilIdx', 'finish', 'isFoil'], ['qtyIdx', 'quantity', 'quantity'],
+  ];
+  for (let index = header + 2; index < parts.length; index += 2) {
+    const card = csvCard(splitCsvLine(parts[index]), columns);
+    const copies = card && replacementsForRow(index, card);
+    if (!copies) continue;
+    updates.set(index, { copies, original: card.entry });
+    for (const [column, label, key] of fields) {
+      if (columns[column] < 0 && copies.some(copy => copy[key] !== card.entry[key])) appended.set(column, label);
     }
-    parts[index] = rawFields.join(',');
   }
-  if (changed && appendedHeaders.length) parts[headerIndex] += `,${appendedHeaders.join(',')}`;
-  return changed;
+  if (!updates.size) return false;
+  let width = columns.width;
+  for (const [column, label] of appended) {
+    columns[column] = width++;
+    parts[header] += `,${label}`;
+  }
+  for (let index = header + 2; index < parts.length; index += 2) {
+    const raw = [];
+    splitCsvLine(parts[index], raw);
+    if (appended.size && raw.length > columns.width) {
+      raw.splice(columns.width, 0, ...Array(appended.size).fill(''));
+      parts[index] = raw.join(',');
+    }
+    const update = updates.get(index);
+    if (!update) continue;
+    const newline = parts[index + 1] || parts[index - 1] || '\n';
+    parts[index] = update.copies.map(copy => {
+      const cells = [...raw];
+      for (const [column, , key] of fields) {
+        if (copy[key] === update.original[key]) continue;
+        cells[columns[column]] = key === 'isFoil' ? (copy[key] ? 'foil' : 'nonfoil') : copy[key];
+      }
+      return cells.join(',');
+    }).join(newline);
+  }
+  return true;
 }
 
 function parseLines(lines) {

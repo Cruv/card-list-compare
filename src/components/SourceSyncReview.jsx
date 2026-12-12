@@ -161,8 +161,8 @@ function ScopedSourceSyncReview({ userId, deckId, sourceProvider, refreshKey, on
   const locked = busy || !!work?.operation;
   const resultText = work?.action === 'source' ? basis?.sourceText : work?.action === 'merge' ? work.mergedText : basis?.currentText;
   const statusDescription = state?.status === 'pending_review'
-    ? archidekt ? 'Use Check for updates to apply the latest Archidekt lineup and carry forward your saved printings.' : `${providerName} has a different list waiting for review. Your current CLC deck, including accepted ManaSync edits, is preserved.`
-    : archidekt ? 'When the Archidekt lineup changes, CLC saves a new version with your printings for retained cards.'
+    ? archidekt ? 'Use Check for updates to bring in the latest Archidekt lineup and printings.' : `${providerName} has a different list waiting for review. Your current CLC deck, including accepted ManaSync edits, is preserved.`
+    : archidekt ? 'Check for updates to use the printings currently selected in Archidekt. Earlier versions keep their artwork.'
       : state?.status === 'local_changes' ? `Your current digital deck includes local changes. Refresh checks ${providerName} while keeping these edits protected.`
         : state?.status === 'synced' ? `The current digital deck matches the last checked ${providerName} list.`
           : `Use Check for updates to check the ${providerName} source. Your saved digital deck stays available.`;

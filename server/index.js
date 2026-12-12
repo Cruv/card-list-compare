@@ -58,7 +58,7 @@ app.use(helmet({
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", "https://cards.scryfall.io", "https://*.scryfall.io", "https://drive.google.com", "data:", "blob:"],
+      imgSrc: ["'self'", "https://card-images.archidekt.com", "https://cards.scryfall.io", "https://*.scryfall.io", "https://drive.google.com", "data:", "blob:"],
       connectSrc: ["'self'", "https://api.scryfall.com", "https://json.edhrec.com", "https://archidekt.com", "https://www.archidekt.com", "https://mpcfill.com"],
       fontSrc: ["'self'"],
       objectSrc: ["'none'"],

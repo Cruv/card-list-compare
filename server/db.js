@@ -196,6 +196,10 @@ export async function initDb() {
     // Column already exists — ignore
   }
 
+  if (!all('PRAGMA table_info(tracked_decks)').some(column => column.name === 'source_cover_url')) {
+    db.run('ALTER TABLE tracked_decks ADD COLUMN source_cover_url TEXT');
+  }
+
   // Backfill commanders from latest snapshots for existing decks
   const decksNeedingCommanders = all(
     'SELECT d.id FROM tracked_decks d WHERE d.commanders IS NULL'

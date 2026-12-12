@@ -169,6 +169,54 @@ async function review(batch, layout) {
   return result;
 }
 
+describe('reviewed deck artwork cache', () => {
+  it('renders the reviewed face through a stale legacy hit, URL revision and same-collector variant', async () => {
+    vi.stubEnv('IMAGE_CACHE_DIR', join(directory, 'image-cache'));
+    const cache = await import('../lib/imageCache.js');
+    cache.initImageCache();
+    const name = 'Lightning Bolt', cardText = '2 Lightning Bolt (M10) [146]';
+    const oldPixels = png(10);
+    cache.cacheImage('m10', '146', null, oldPixels);
+    db.run('INSERT INTO deck_snapshots (tracked_deck_id, deck_text) VALUES (1, ?)', [cardText]);
+    let printing = randomUUID(), scan = 'https://cards.scryfall.io/fixture.png?rev=1', color = 42;
+    fixtures.lookup.mockImplementation(async cards => cards.map(card => ({ ...card, layout: 'normal',
+      isDFC: false, scryfallId: printing, faceNames: [name], imageUrls: { front: scan } })));
+    fixtures.liveArtwork.mockImplementation((await vi.importActual('../lib/printQueueImages.js')).preparePrintImages);
+    const http = globalThis.fetch;
+    let imageRequests = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+      if (url !== scan) return http(url, options);
+      imageRequests++;
+      return Promise.resolve(new Response(png(color), { headers: { 'Content-Type': 'image/png' } }));
+    });
+    async function generateAndCheck(expectedReads) {
+      const options = { mode: 'full' };
+      const { plan } = await (await post('/api/decks/1/print-plan', options)).json();
+      expect(plan.resolvedCards[0].faces[0]).toMatchObject({ identifier: printing, thumbnailUrl: scan });
+      const created = await post('/api/decks/1/print-jobs', { ...options, expectedLatestSnapshotId: plan.target.id,
+        expectedPlanHash: plan.planHash, idempotencyKey: randomUUID() });
+      expect(created.status).toBe(202);
+      const { job } = await created.json();
+      await queue.processNextPrintJob();
+      const stored = rowFor(job.id);
+      expect(stored.state, stored.error).toBe('ready');
+      const copies = JSON.parse(stored.manifest_json).copies;
+      expect(copies.map(copy => copy.front.sha256)).toEqual([digest(png(color)), digest(png(color))]);
+      expect(fixtures.render.mock.lastCall[0].cards.map(card => readFileSync(card.frontPath))).toEqual([png(color), png(color)]);
+      expect(imageRequests).toBe(expectedReads);
+    }
+    await generateAndCheck(1);
+    await generateAndCheck(1);
+    scan = 'https://cards.scryfall.io/fixture.png?rev=2';
+    color = 84;
+    await generateAndCheck(2);
+    printing = randomUUID();
+    color = 126;
+    await generateAndCheck(3);
+    expect(cache.getCachedImage('m10', '146')).toEqual(oldPixels);
+  });
+});
+
 describe('alternate layout from immutable print receipts', () => {
   it('identifies the complete meld result to the renderer in a new batch and a regenerated layout', async () => {
     const name = 'Gisela, the Broken Blade', resultName = 'Brisela, Voice of Nightmares';

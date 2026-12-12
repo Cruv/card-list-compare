@@ -16,6 +16,7 @@ export const sourceStatusLabel = status => ({
 export function sourceRefreshFeedback(result) {
   if (result.pendingReview) return { message: result.message || 'Archidekt changes need review. Your current CLC deck was preserved.', tone: 'info' };
   if (result.changed) return { message: result.message || 'New snapshot saved!', tone: 'success' };
+  if (result.coverChanged) return { message: 'Deck cover updated from Archidekt.', tone: 'success' };
   return { message: result.message || 'No changes detected.', tone: 'info' };
 }
 
@@ -24,7 +25,8 @@ export function sourceReviewStale(basis, current) {
     basis.currentSnapshotId !== current.currentSnapshotId || basis.currentTextHash !== current.currentTextHash);
 }
 export function sourceBatchFeedback({ summary = {}, results = [] }) {
-  const updated = summary.updated ?? summary.changed ?? results.filter(result => result.changed).length;
+  const updated = (summary.updated ?? summary.changed ?? results.filter(result => result.changed).length)
+    + results.filter(result => result.coverChanged && !result.changed).length;
   const failed = summary.errors ?? summary.failed ?? results.filter(result => result.error).length;
   const pending = summary.pendingReview ?? results.filter(result => result.pendingReview).length;
   if (!updated && !failed && !pending) return { message: 'No new Archidekt changes found.', tone: 'info' };

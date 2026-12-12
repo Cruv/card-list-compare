@@ -112,8 +112,8 @@ router.post('/refresh-all', archidektLimiter, async (req, res) => {
 
   for (const deck of decks) {
     try {
-      const { changed, pendingReview, message, sourceSync } = await refreshArchidektDeck(req.user.userId, deck.id);
-      results.push({ deckId: deck.id, deckName: deck.deck_name, changed, pendingReview, message, sourceSync });
+      const { changed, coverChanged, pendingReview, message, sourceSync } = await refreshArchidektDeck(req.user.userId, deck.id, { preferSourcePrintings: true });
+      results.push({ deckId: deck.id, deckName: deck.deck_name, changed, coverChanged, pendingReview, message, sourceSync });
     } catch (err) {
       console.error(`Refresh failed for deck ${deck.id}:`, err.message);
       results.push({ deckId: deck.id, deckName: deck.deck_name, error: err.message });
@@ -266,8 +266,8 @@ router.post('/:id/refresh', archidektLimiter, async (req, res) => {
   }
 
   try {
-    const { changed, pendingReview, message, sourceSync } = await refreshArchidektDeck(req.user.userId, id);
-    res.json({ changed, pendingReview, message, sourceSync });
+    const { changed, coverChanged, pendingReview, message, sourceSync } = await refreshArchidektDeck(req.user.userId, id, { preferSourcePrintings: true });
+    res.json({ changed, coverChanged, pendingReview, message, sourceSync });
   } catch (err) {
     if (err instanceof SourceSyncError) return res.status(err.status).json({ error: err.code, message: err.message });
     console.error('Refresh error:', err);

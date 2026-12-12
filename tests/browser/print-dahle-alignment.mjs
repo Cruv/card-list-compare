@@ -49,7 +49,6 @@ try {
     const creates = [];
     const markedProof = Promise.withResolvers();
     const ready = Promise.withResolvers();
-    let activityDelay;
     let offeredFoilProfiles = capabilities.foilProfiles;
     let job;
     let legacyProof = false;
@@ -73,7 +72,6 @@ try {
         const currentCapabilities = { ...capabilities, foilProfiles: offeredFoilProfiles };
         if (url.pathname === `${scope}/activity`) {
           ready.resolve();
-          if (activityDelay) await activityDelay.promise;
           return send({ activeCount: job ? 1 : 0, jobs: job ? [job] : [], watchedJobs: job ? [job] : [],
             watching: false, capabilities: currentCapabilities, generator, station: { online: true, loadedPaperSize: 'letter' } });
         }
@@ -149,12 +147,7 @@ try {
       assert.equal(planRequests.at(-1).dahleCutGuides, true);
       await marks.uncheck();
       await reviewUpdated.waitFor();
-      if (tracked) await reviewUpdated.click();
-      else {
-        await page.waitForFunction(() => JSON.parse(localStorage.getItem('clc-print-list-draft:41'))?.dahleCutGuides === false);
-        await page.reload();
-        await reviewList.click();
-      }
+      await reviewUpdated.click();
       await generate.waitFor();
       assert.equal(await marks.isChecked(), false);
       assert.equal(planRequests.at(-1).dahleCutGuides, undefined);
@@ -168,12 +161,7 @@ try {
         await foil.selectOption('rainbow-v1');
         await reviewUpdated.waitFor();
         assert.equal(await generate.count(), 0);
-        await page.waitForFunction(() => {
-          const draft = JSON.parse(localStorage.getItem('clc-print-list-draft:41'));
-          return draft?.dahleCutGuides && draft?.foilProfile === 'rainbow-v1';
-        });
-        await page.reload();
-        await reviewList.click();
+        await reviewUpdated.click();
         await marks.waitFor();
         assert.equal(await marks.isChecked(), true);
         assert.equal(await foil.inputValue(), 'rainbow-v1');
@@ -198,7 +186,7 @@ try {
       assert.equal(await current.getByRole('button', { name: 'Send to Mac' }).count(), 0);
       assert.equal(creates.length, tracked ? 1 : 2);
       if (!tracked) assert.deepEqual(creates[0], creates[1]);
-      console.log(`${tracked ? 'Tracked' : 'Standalone'} Chrome: a marked Dahle review generated PDFs only with its new hash.${tracked ? '' : ' The Rainbow foil draft and exact lost-response request survived reloads.'}`);
+      console.log(`${tracked ? 'Tracked' : 'Standalone'} Chrome: a marked Dahle review generated PDFs only with its new hash.${tracked ? '' : ' The exact lost-response request preserved its Rainbow foil profile after reload.'}`);
 
       await page.goto(`${origin}/#guide/dahle-punch`);
       await page.getByText('91 mm from the blade', { exact: true }).waitFor();
@@ -215,20 +203,18 @@ try {
         assert.equal(await proof.getByRole('checkbox', { name: 'I printed and checked this exact recipe' }).isChecked(), false);
         console.log('Chrome used the returned 1 mm bleed to show the exact 90 mm cutting instructions for an older proof.');
 
-        await page.evaluate(({ paperSize, dahle, cardText }) => {
-          const key = 'clc-print-list-draft:41';
-          const draft = JSON.parse(localStorage.getItem(key));
-          localStorage.setItem(key, JSON.stringify({ ...draft, cardText, paperSize, printPreset: dahle, foilProfile: 'rainbow-v1' }));
-        }, { paperSize, dahle, cardText: frozenText });
-        activityDelay = Promise.withResolvers();
-        const previousReviews = planRequests.length;
+        offeredFoilProfiles = capabilities.foilProfiles;
+        await page.reload();
+        await page.getByRole('textbox', { name: 'Cards to print' }).fill(frozenText);
+        await reviewList.click();
+        await foil.selectOption('rainbow-v1');
+        await review.getByRole('button', { name: 'Edit source list' }).click();
         const draftFoil = page.getByRole('region', { name: 'Draft artwork color' });
-        try {
-          await page.reload();
-          await draftFoil.getByText('Checking support for Rainbow foil…', { exact: true }).waitFor();
-          assert.equal(await reviewList.isDisabled(), true);
-          assert.equal(planRequests.length, previousReviews);
-        } finally { activityDelay.resolve(); }
+        await draftFoil.getByText('Artwork color is set to Rainbow foil.').waitFor();
+        const previousReviews = planRequests.length;
+        offeredFoilProfiles = [];
+        await page.getByRole('button', { name: /^Batches/ }).click();
+        await page.getByRole('button', { name: 'Prepare', exact: true }).click();
         await draftFoil.getByText('Rainbow foil is unavailable for this draft.', { exact: true }).waitFor();
         assert.equal(await reviewList.isDisabled(), true);
         await draftFoil.getByRole('button', { name: 'Use Standard color' }).click();
@@ -237,7 +223,7 @@ try {
         assert.equal(await foil.count(), 0);
         assert.equal(planRequests.at(-1).foilProfile, undefined);
         assert.equal(planRequests.length, previousReviews + 1);
-        console.log('Chrome waited for capabilities before reviewing a saved foil draft and let it recover as Standard after a downgrade.');
+        console.log('Chrome blocked the open Rainbow foil draft after a capability downgrade and reviewed it again with Standard color.');
       }
 
       async function checkProof(page) {
