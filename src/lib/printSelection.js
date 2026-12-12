@@ -1,10 +1,23 @@
-import { normalizeCardName } from './cardIdentity.js';
+import { normalizeCardName, normalizePrintingId } from './cardIdentity.js';
 
 /** Stable requested-printing identity, before Scryfall supplies missing metadata. */
 export function printCardKey(card) {
-  return JSON.stringify([normalizeCardName(card.displayName ?? card.name),
+  const tuple = [normalizeCardName(card.displayName ?? card.name),
     String(card.setCode ?? card.set ?? '').trim().toLowerCase(),
-    String(card.collectorNumber ?? card.collector_number ?? '').trim().toLowerCase()]);
+    String(card.collectorNumber ?? card.collector_number ?? '').trim().toLowerCase()];
+  if (card.printingId) tuple.push(card.printingId);
+  return JSON.stringify(tuple);
+}
+
+export function parsePrintCardKey(key) {
+  let tuple;
+  try { tuple = JSON.parse(key); } catch { return null; }
+  if (!Array.isArray(tuple) || ![3, 4].includes(tuple.length) ||
+      tuple.some(value => typeof value !== 'string') || !tuple[0] ||
+      (tuple.length === 4 && (!tuple[3] || normalizePrintingId(tuple[3]) !== tuple[3]))) return null;
+  const [displayName, setCode, collectorNumber, printingId] = tuple;
+  const card = { displayName, setCode, collectorNumber, ...(printingId && { printingId }) };
+  return printCardKey(card) === key ? card : null;
 }
 
 const BASIC_LAND_NAMES = new Set(['plains', 'island', 'swamp', 'mountain', 'forest', 'wastes',
@@ -16,3 +29,7 @@ export function isBasicLand(card) {
   return (/\bBasic\b/i.test(type) && /\bLand\b/i.test(type))
     || BASIC_LAND_NAMES.has(normalizeCardName(card.displayName ?? card.name));
 }
+
+/** An extra-only art pick stays with the added copies when the source changes. */
+export const extraArtKey = selectionKey => `extra:${selectionKey}`;
+export const extraArtSourceKey = selectionKey => selectionKey?.startsWith('extra:') ? selectionKey.slice(6) : null;

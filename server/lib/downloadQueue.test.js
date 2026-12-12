@@ -12,13 +12,14 @@ vi.mock('./scryfallImages.js', async importOriginal => ({ ...(await importOrigin
 const cachePolicy = vi.hoisted(() => ({ initImageCache: vi.fn(), cleanExpiredImages: vi.fn(() => ({ deletedCount: 0 })), enforceSizeLimit: vi.fn(() => ({ evictedCount: 0 })) }));
 vi.mock('./imageCache.js', () => cachePolicy);
 
-let dir, queue, job, workers, maxCacheMb;
+let dir, queue, job, workers, maxCacheMb, deckText;
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.resetModules();
   dir = mkdtempSync(join(tmpdir(), 'clc-queue-complete-'));
   vi.stubEnv('DOWNLOADS_DIR', dir);
   vi.stubEnv('DB_PATH', join(dir, 'never-opened.db'));
+  deckText = '2 Malakir Rebirth (ZNR) 111';
   job = undefined;
   workers = [];
   maxCacheMb = '0';
@@ -28,7 +29,7 @@ beforeEach(async () => {
     return realSetTimeout(callback, ms, ...args);
   });
   db.get.mockImplementation(sql => {
-    if (sql.includes('FROM deck_snapshots')) return { id: 17, deck_text: '2 Malakir Rebirth (ZNR) 111' };
+    if (sql.includes('FROM deck_snapshots')) return { id: 17, deck_text: deckText };
     if (sql.includes('FROM tracked_decks')) return { id: 2, user_id: 1 };
     if (sql.includes('COUNT(*)')) return { cnt: 0 };
     if (sql.includes('server_settings')) return { value: maxCacheMb };
@@ -74,6 +75,15 @@ describe('image ZIP publication', () => {
     expect(job.status).toBe('failed');
     expect(job.error).toContain('2x Malakir Rebirth (znr #111) — back');
     expect(downloads.downloadCardImagesWithCache).not.toHaveBeenCalled();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('rejects a malformed printing ID without publishing a partial ZIP', async () => {
+    deckText = '1 Island\n1 Sol Ring (c21) [263]\n# [scryfall:bad]';
+    await execute();
+    expect(job.status).toBe('failed');
+    expect(job.error).toMatch(/invalid Scryfall printing ID/i);
+    expect(downloads.fetchCardImageUrls).not.toHaveBeenCalled();
     expect(readdirSync(dir)).toEqual([]);
   });
 

@@ -5,7 +5,7 @@ import { parseLine } from './parser.js';
 export function matchesPrintedCard(line, card) {
   const parsed = parseLine(line);
   return !!parsed && normalizedName(parsed.name) === normalizedName(card.displayName.normalize('NFC')) &&
-    parsed.quantity === card.quantity && parsed.setCode === (card.setCode || '') &&
+    (parsed.printingId || null) === (card.printingId || null) && parsed.quantity === card.quantity && parsed.setCode === (card.setCode || '') &&
     parsed.collectorNumber === (card.collectorNumber || '') && parsed.isFoil === !!card.isFoil;
 }
 
@@ -20,13 +20,16 @@ export function buildMetadataLookup(previous, destination) {
     if (!lookup.has(key)) lookup.set(key, []);
     lookup.get(key).push({ ...entry, printingKey: cardIdentityKey({ ...entry, displayName: key }) });
   }
-  for (const entry of boardEntries(destination)) {
-    if (!entry.setCode && !entry.collectorNumber) continue;
+  const reserved = boardEntries(destination).filter(entry => entry.setCode || entry.collectorNumber);
+  // A legacy locator can match several pinned scans. Reserve the explicit UUIDs
+  // first, then allocate remaining locator-only copies in their original order.
+  for (const entry of reserved.sort((a, b) => Number(!!b.printingId) - Number(!!a.printingId))) {
     const key = normalizeCardName(entry.displayName);
     const printingKey = cardIdentityKey({ ...entry, displayName: key });
     let remaining = entry.quantity;
     for (const printing of lookup.get(key) ?? []) {
-      if (printing.printingKey !== printingKey) continue;
+      const exact = printing.printingKey === printingKey;
+      if (!exact && (entry.printingId || !printing.printingId || !printing.printingKey.startsWith(printingKey + '|'))) continue;
       const taken = Math.min(printing.quantity, remaining);
       printing.quantity -= taken;
       remaining -= taken;

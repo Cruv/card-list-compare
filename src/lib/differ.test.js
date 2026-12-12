@@ -679,3 +679,11 @@ describe('printing metadata carried into bare imports', () => {
     ]);
   });
 });
+
+it('recognizes a legacy printing gaining metadata and still reports a change between two known scans', () => {
+  const a = 'ffff0000-0000-4000-a000-000000000001', b = 'ffff0000-0000-4000-a000-000000000002';
+  const line = '1 Sol Ring (c21) [263]';
+  const withId = id => parse(`${line}\n# [scryfall:${id}]`);
+  expect(computeDiff(parse(line), withId(a)).mainboard.printingChanges).toEqual([]);
+  expect(computeDiff(withId(a), withId(b)).mainboard.printingChanges).toMatchObject([{ oldPrintingId: a, newPrintingId: b }]);
+});

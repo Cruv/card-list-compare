@@ -224,8 +224,9 @@ export async function fetchCardPrices(cardNames) {
 }
 
 /** Key for a specific printing: lowercased set + collector number. */
-export function printingKey(setCode, collectorNumber) {
-  return `${String(setCode || '').toLowerCase()}|${String(collectorNumber || '').toLowerCase()}`;
+export function printingKey(setCode, collectorNumber, printingId) {
+  const locator = `${String(setCode || '').toLowerCase()}|${String(collectorNumber || '').toLowerCase()}`;
+  return printingId ? `${locator}|${printingId}` : locator;
 }
 
 /**
@@ -243,14 +244,14 @@ export async function fetchSpecificPrintingPrices(cards) {
   if (!cards || cards.length === 0) return result;
 
   // Only cards with printing metadata
-  const withPrinting = cards.filter(c => c.set && c.collectorNumber);
+  const withPrinting = cards.filter(c => c.printingId || (c.set && c.collectorNumber));
   if (withPrinting.length === 0) return result;
 
   // Deduplicate by set+collector; each distinct printing gets its own result key.
   const seen = new Set();
   const unique = [];
   for (const card of withPrinting) {
-    const scKey = printingKey(card.set, card.collectorNumber);
+    const scKey = printingKey(card.set, card.collectorNumber, card.printingId);
     if (seen.has(scKey)) continue;
     seen.add(scKey);
 
@@ -264,14 +265,14 @@ export async function fetchSpecificPrintingPrices(cards) {
   if (unique.length === 0) return result;
 
   const batches = [];
-  for (let i = 0; i < unique.length; i += BATCH_SIZE) {
-    batches.push(unique.slice(i, i + BATCH_SIZE));
+  for (const group of [unique.filter(card => card.printingId), unique.filter(card => !card.printingId)]) {
+    for (let i = 0; i < group.length; i += BATCH_SIZE) batches.push(group.slice(i, i + BATCH_SIZE));
   }
 
   for (let i = 0; i < batches.length; i++) {
     if (i > 0) await delay(DELAY_MS);
 
-    const identifiers = batches[i].map(c => ({
+    const identifiers = batches[i].map(c => c.printingId ? { id: c.printingId } : ({
       set: c.set.toLowerCase(),
       collector_number: c.collectorNumber,
     }));
@@ -290,8 +291,12 @@ export async function fetchSpecificPrintingPrices(cards) {
     const { data } = await res.json();
     if (!Array.isArray(data)) throw new Error('Scryfall printing price lookup returned an invalid collection');
 
-    for (const card of data) {
-      const scKey = printingKey(card.set, card.collector_number);
+    for (const requested of batches[i]) {
+      const card = data.find(row => (!requested.printingId || row.id === requested.printingId) &&
+        (!requested.set || requested.set.toLowerCase() === row.set?.toLowerCase()) &&
+        (!requested.collectorNumber || requested.collectorNumber.toLowerCase() === String(row.collector_number).toLowerCase()));
+      if (!card) continue;
+      const scKey = printingKey(requested.set, requested.collectorNumber, requested.printingId);
       const entry = {
         name: card.name,
         priceUsd: card.prices?.usd ? parseFloat(card.prices.usd) : null,

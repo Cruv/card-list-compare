@@ -15,7 +15,7 @@ import {
   PRINTING_BRACKET_BODY,
   ETCHED_MARKER,
 } from './constants.js';
-import { cardIdentityKey } from './cardIdentity.js';
+import { cardIdentityKey, normalizePrintingId, printingAnnotation } from './cardIdentity.js';
 import { printCardKey } from './printSelection.js';
 
 // NFC so a decomposed name (a macOS paste, some provider exporters) matches the composed spelling
@@ -42,6 +42,8 @@ const INLINE_COMMANDER_RE = /\s*(?:\(Commander\)|\[Commander(?:\{[^}]*\})*\]|\*C
 function stripDecorations(line) {
   let text = line.trimEnd();
   let isCommander = false;
+  let printingId;
+  let pinRange;
   for (let guard = 0; guard < 16; guard += 1) {
     const flags = text.match(ARCHIDEKT_FLAGS);
     if (flags) {
@@ -61,6 +63,14 @@ function stripDecorations(line) {
     }
     const bracket = text.match(PROVIDER_BRACKET);
     if (bracket) {
+      if (bracket[1].toLowerCase().startsWith('scryfall:')) {
+        const id = normalizePrintingId(bracket[1].slice(9));
+        if (!id || pinRange) return { text, isCommander, invalidPin: true };
+        printingId = id;
+        pinRange = [bracket.index, text.length];
+        text = text.slice(0, bracket.index).trimEnd();
+        continue;
+      }
       // A printing number keeps its meaning; anything else is a provider category.
       if (PRINTING_BRACKET_BODY.test(bracket[1])
         && (/\d/.test(bracket[1]) || text.match(CARD_LINE_PATTERN)?.[4])) break;
@@ -69,21 +79,51 @@ function stripDecorations(line) {
     }
     break;
   }
-  return { text, isCommander };
+  return { text, isCommander, printingId, pinRange };
 }
 
-/**
- * Lines this deck-text format cannot express. The only case today is the etched marker: ManaSync
- * writes `*E*`, CARD_LINE_PATTERN knows only `*F*`. Report them by line rather than letting the
- * marker become part of a card name.
- */
+const PRINTING_COMMENT = /^\s*#\s*(\[scryfall:[^\]\r\n]*\])\s*$/i;
+const PRINTING_COMMENT_START = /^\s*#\s*\[scryfall:/i;
+const PRINTING_MARKER = /\[scryfall:/i;
+const INVALID_PRINTING = 'A printing selection needs one valid Scryfall UUID.';
+
+function invalidPrintingRow(lines, index, line) {
+  const next = lines[index + 1] || '';
+  if (PRINTING_COMMENT_START.test(next) &&
+      (!PRINTING_COMMENT.test(next) || PRINTING_COMMENT_START.test(lines[index + 2] || ''))) return true;
+  if (!PRINTING_MARKER.test(line)) return false;
+  const parsed = stripDecorations(line.replace(SB_PREFIX, ''));
+  return !parsed.printingId || PRINTING_MARKER.test(parsed.text);
+}
+
+function invalidPrintProblem(index, raw) {
+  return { line: index + 1, raw, code: 'invalid_printing_id', reason: `Line ${index + 1} has an invalid Scryfall printing ID. ${INVALID_PRINTING}` };
+}
+
+/** Refuse data that would drop a physical copy or change its requested printing. */
 export function deckTextIncompatibilities(rawText, { includeSideboard = true } = {}) {
   const source = String(rawText || '');
-  if (!/\*E\*/i.test(source)) return [];
+  if (!/\*E\*|\[scryfall:|scryfall[ _]?id/i.test(source)) return [];
   const lines = source.split(/\r?\n/);
   const problems = [];
+  const header = lines.findIndex(line => line.trim());
+  const columns = isCSV(source) ? csvColumns(lines[header]) : null;
+  if (columns && columns.nameIdx !== -1) {
+    if (columns.idIdx === -1) return problems;
+    for (let index = header + 1; index < lines.length; index++) {
+      const cells = splitCsvLine(lines[index]);
+      const section = (cells[columns.sectionIdx] || '').toLowerCase();
+      if (['maybeboard', 'considering'].includes(section) || (!includeSideboard && (section.includes('side') || section === 'sb'))) continue;
+      if (cells[columns.idIdx] && !normalizePrintingId(cells[columns.idIdx])) problems.push(invalidPrintProblem(index, lines[index]));
+    }
+    return problems;
+  }
   for (const { index, section, line } of sectionedLines(lines)) {
     if (!includeSideboard && (section === 'sideboard' || SB_PREFIX.test(line))) continue;
+    if (invalidPrintingRow(lines, index, line)) {
+      problems.push(invalidPrintProblem(index, lines[index]));
+      continue;
+    }
     const { text } = stripDecorations(line.replace(SB_PREFIX, ''));
     if (!ETCHED_MARKER.test(text)) continue;
     problems.push({
@@ -96,7 +136,20 @@ export function deckTextIncompatibilities(rawText, { includeSideboard = true } =
   return problems;
 }
 
+// The following comment belongs only to the immediately preceding card. Older
+// readers can skip it and still parse the original name, set, number and finish.
+export function deckLineWithPrinting(lines, index) {
+  const line = lines[index];
+  const pin = lines[index + 1]?.match(PRINTING_COMMENT);
+  return pin && line.trim() && !COMMENT_LINE.test(line) ? `${line.trimEnd()} ${pin[1]}` : line;
+}
+
 export function parseLine(line) {
+  if (line.includes('\n')) {
+    const lines = line.split(/\r?\n/);
+    if (lines.length !== 2 || !PRINTING_COMMENT.test(lines[1])) return null;
+    line = deckLineWithPrinting(lines, 0);
+  }
   if (COMMENT_LINE.test(line)) return null;
 
   // Check for SB: prefix — return with sideboard flag
@@ -109,6 +162,8 @@ export function parseLine(line) {
 
   // Strip provider decorations, including the inline (Commander)/[Commander{top}] tag.
   const decorated = stripDecorations(line);
+  if (decorated.invalidPin) return null;
+  const pin = decorated.printingId ? { printingId: decorated.printingId } : {};
   line = decorated.text;
   const isCommander = decorated.isCommander;
 
@@ -126,7 +181,7 @@ export function parseLine(line) {
       const collectorNumber = match[4] || match[5] || '';
       const isFoil = !!match[6];
       if (Number.isSafeInteger(quantity) && quantity > 0 && name.length > 0) {
-        return { name, quantity, isSB, isCommander, setCode, collectorNumber, isFoil };
+        return { name, quantity, isSB, isCommander, setCode, collectorNumber, isFoil, ...pin };
       }
       return null; // Never reinterpret an invalid copy count as part of a card name.
     }
@@ -136,7 +191,7 @@ export function parseLine(line) {
   const trimmed = line.trim();
   if (/^[+-]?\d+(?:\.\d+)?\s*x?\s+/i.test(trimmed)) return null;
   if (trimmed.length > 0 && !/^\d+$/.test(trimmed)) {
-    return { name: normalizeName(trimmed), quantity: 1, isSB, isCommander, setCode: '', collectorNumber: '', isFoil: false };
+    return { name: normalizeName(trimmed), quantity: 1, isSB, isCommander, setCode: '', collectorNumber: '', isFoil: false, ...pin };
   }
 
   return null;
@@ -218,7 +273,8 @@ function csvColumns(line) {
   const setIdx = header.findIndex(h => ['set', 'set code', 'setcode', 'edition code'].includes(h));
   const collectorIdx = header.findIndex(h => ['collector number', 'collector_number', 'collectornumber', 'cn'].includes(h));
   const foilIdx = header.findIndex(h => ['foil', 'isfoil', 'is foil', 'modifier', 'finish'].includes(h));
-  return { nameIdx, qtyIdx, sectionIdx, setIdx, collectorIdx, foilIdx, width: header.length };
+  const idIdx = header.findIndex(h => ['scryfall id', 'scryfall_id', 'scryfallid'].includes(h));
+  return { nameIdx, qtyIdx, sectionIdx, setIdx, collectorIdx, foilIdx, idIdx, width: header.length };
 }
 
 /** Append exact mainboard cards without converting the original CSV to deck-line syntax. */
@@ -257,14 +313,17 @@ export function appendCsvCards(text, cards) {
   return parts.join('') + (text.endsWith('\n') ? '' : separator) + lines.join(separator);
 }
 
-function csvCard(cols, { nameIdx, qtyIdx, sectionIdx, setIdx, collectorIdx, foilIdx }) {
+function csvCard(cols, { nameIdx, qtyIdx, sectionIdx, setIdx, collectorIdx, foilIdx, idIdx }) {
   const name = normalizeName(cols[nameIdx] || '');
   const quantity = qtyIdx !== -1 && cols[qtyIdx]?.trim() ? Number(cols[qtyIdx]) : 1;
   const section = (cols[sectionIdx] || '').toLowerCase();
   if (!name || !Number.isSafeInteger(quantity) || quantity <= 0 || section === 'maybeboard' || section === 'considering') return null;
+  const printingId = normalizePrintingId(cols[idIdx]);
+  if (cols[idIdx] && !printingId) return null;
   return {
     entry: {
       displayName: name,
+      ...(printingId && { printingId }),
       quantity,
       setCode: cols[setIdx] || '',
       collectorNumber: cols[collectorIdx] || '',
@@ -350,7 +409,7 @@ export function* sectionedLines(lines, onSkipped) {
 
     if (section === 'main') hasMainLines = true;
     if (section === 'commander') hasCommanderLines = true;
-    yield { index, section, line: trimmed };
+    yield { index, section, line: deckLineWithPrinting(lines, index).trim() };
   }
 }
 
@@ -369,7 +428,7 @@ function inspectImportRows(rawText, strictFinish = true) {
   const skipFinish = (index, finish) => rejectedFinishes.push(skip(index, `Unsupported finish (${finish})`));
   const add = (index, card, section, sourceSection = section, inlineCommander = false) => accepted.push({ line: index + 1,
     displayName: card.displayName ?? card.name, quantity: card.quantity, setCode: card.setCode,
-    collectorNumber: card.collectorNumber, isFoil: card.isFoil, section, sourceSection, inlineCommander });
+    collectorNumber: card.collectorNumber, isFoil: card.isFoil, ...(card.printingId && { printingId: card.printingId }), section, sourceSection, inlineCommander });
   const header = lines.findIndex(line => line.trim());
   const columns = isCSV(rawText) ? csvColumns(lines[header]) : null;
   if (columns && columns.nameIdx !== -1) {
@@ -380,6 +439,7 @@ function inspectImportRows(rawText, strictFinish = true) {
       const finish = cells[columns.foilIdx];
       if (['maybeboard', 'considering'].includes(section)) { skip(index, 'Maybeboard'); continue; }
       if (strictFinish && unsupportedImportFinish(finish)) { skipFinish(index, finish); continue; }
+      if (cells[columns.idIdx] && !normalizePrintingId(cells[columns.idIdx])) { skip(index, INVALID_PRINTING); continue; }
       const row = csvCard(cells, columns);
       if (row) add(index, row.entry, row.sideboard ? 'sideboard' : row.commander ? 'commander' : 'main');
       else skip(index, 'Missing card name or invalid quantity');
@@ -388,6 +448,7 @@ function inspectImportRows(rawText, strictFinish = true) {
   }
 
   for (const { index, section, line } of sectionedLines(lines, ({ index, reason }) => skip(index, reason))) {
+    if (invalidPrintingRow(lines, index, line)) { skip(index, INVALID_PRINTING); continue; }
     const card = parseLine(line);
     if (strictFinish) {
       const finish = stripDecorations(line).text.match(/(?:^|\s)(\*[a-z]+\*)\s*$/i)?.[1];
@@ -427,6 +488,7 @@ export function inspectDeckImport(rawText) {
       included.push({ main: 'Mainboard', commander: 'Commander', sideboard: 'Sideboard' }[section]);
     }
     included.push(lines[row.line - 1]);
+    if (PRINTING_COMMENT.test(lines[row.line] || '')) included.push(lines[row.line]);
   }
   return { accepted: previewAppliedRows(accepted), skipped, text: included.join(separator) };
 }
@@ -441,22 +503,39 @@ function rawTextareaOffset(text, offset) {
 }
 
 function changesBoundaryPrinting(draft, prefix, suffix, replacedText, insertion, appliedRows) {
-  if (!insertion.trim()) return false;
   const before = prefix.slice(prefix.lastIndexOf('\n') + 1).trim();
   const [after] = suffix.split(/\r?\n/, 1);
-  if (!before && !after.trim()) return false;
   const first = prefix.split('\n').length;
-  const originalRows = inspectImportRows(draft, false).accepted;
+  const last = first + replacedText.split('\n').length - 1;
+  const shift = insertion.split('\n').length - replacedText.split('\n').length;
+  const { accepted: originalRows, lines } = inspectImportRows(draft, false);
+  function changed(original, appliedLine) {
+    const applied = appliedRows.find(card => card.line === appliedLine);
+    return !applied || cardIdentityKey(applied) !== cardIdentityKey(original) || applied.quantity !== original.quantity;
+  }
+  // A card and its immediately following ID comment form one logical row. If
+  // any part survives the paste, its printing must survive at the same anchor.
+  for (const row of originalRows) {
+    if (!row.printingId || !PRINTING_COMMENT.test(lines[row.line] || '')) continue;
+    const pinLine = row.line + 1;
+    if (last < row.line || first > pinLine) continue;
+    const startsBefore = first < row.line || (first === row.line && !before);
+    const endsAfter = last > pinLine || (last === pinLine && !after.trim());
+    if (!(startsBefore && endsAfter) && changed(row, row.line + (startsBefore ? shift : 0))) return true;
+  }
+  // A pasted, unpaired ID must not silently attach itself to a preceding row.
+  const preceding = originalRows.find(row => row.line === first - 1);
+  if (preceding && !preceding.printingId && appliedRows.some(row => row.line === first - 1 && row.printingId)) return true;
+  if (!insertion.trim() || (!before && !after.trim())) return false;
   const boundaries = [
     { remains: before, originalLine: first, appliedLine: first },
-    { remains: after.trim(), originalLine: first + replacedText.split('\n').length - 1, appliedLine: first + insertion.split('\n').length - 1 },
+    { remains: after.trim(), originalLine: last, appliedLine: last + shift },
   ];
   return boundaries.some(({ remains, originalLine, appliedLine }) => {
     if (!remains) return false;
     const original = originalRows.find(card => card.line === originalLine);
-    if (!original || !(original.setCode || original.collectorNumber || original.isFoil)) return false;
-    const applied = appliedRows.find(card => card.line === appliedLine);
-    return !applied || cardIdentityKey(applied) !== cardIdentityKey(original) || applied.quantity !== original.quantity;
+    if (!original || !(original.setCode || original.collectorNumber || original.printingId || original.isFoil)) return false;
+    return changed(original, appliedLine);
   });
 }
 
@@ -483,6 +562,11 @@ export function inspectDeckPaste(draft, pasted, selectionStart, selectionEnd) {
     const line = i / 2 + 1;
     const rowEnd = offset + parts[i].length;
     const next = rowEnd + (parts[i + 1]?.length ?? 0);
+    // Skipping a pasted card also skips its attached ID, including duplicate
+    // comments. Leaving the ID behind could transfer it to the previous card.
+    if (PRINTING_COMMENT_START.test(parts[i]) && rejected.has(line - 1)) {
+      rejected.set(line, { line, reason: rejected.get(line - 1).reason });
+    }
     const row = rejected.get(line);
     const from = Math.max(start, offset);
     let to = Math.min(pasteEnd, rowEnd);
@@ -554,7 +638,7 @@ export function rewriteDeckPrintings(text, choices, { includeSideboard = false }
     const printing = printingsBySelectionKey.get(printCardKey(parsed));
     if (!printing) continue;
     const part = index * 2;
-    parts[part] = rewritePrintingLine(parts[part], parsed, printing);
+    replacePrintingRow(parts, part, parsed, [printing]);
   }
   return parts.join('');
 }
@@ -568,32 +652,42 @@ export function rewriteDeckPrintingRows(text, replacements) {
     const changed = rewriteCsvRows(parts, (index) => replacements.get(index / 2 + 1));
     if (changed !== null) return parts.join('');
   }
+  const sourceLines = parts.filter((_, index) => index % 2 === 0);
   for (const [line, copies] of replacements) {
     const index = (line - 1) * 2;
-    const original = parts[index];
-    const parsed = parseLine(original.trim());
-    const newline = parts[index + 1] || parts[index - 1] || '\n';
-    parts[index] = copies.map(copy => {
-      const line = rewritePrintingLine(original, parsed, copy);
-      const check = parseLine(line.trim());
-      if (!check || check.quantity !== copy.quantity || check.name !== parsed.name || check.setCode !== copy.setCode ||
-          check.collectorNumber !== copy.collectorNumber || check.isFoil !== copy.isFoil ||
-          check.isCommander !== parsed.isCommander || check.isSB !== parsed.isSB) {
-        throw new Error(`Check the printing and annotations for ${parsed.name} before refreshing. The current version was preserved.`);
-      }
-      return line;
-    }).join(newline);
+    const parsed = parseLine(deckLineWithPrinting(sourceLines, line - 1).trim());
+    replacePrintingRow(parts, index, parsed, copies);
   }
   return parts.join('');
 }
 
-function rewritePrintingLine(line, parsed, { setCode, collectorNumber, quantity = parsed.quantity, isFoil = parsed.isFoil }) {
+function replacePrintingRow(parts, index, parsed, copies) {
+  const newline = parts[index + 1] || parts[index - 1] || '\n';
+  const hasComment = PRINTING_COMMENT.test(parts[index + 2] || '');
+  const original = parts[index] + (hasComment ? newline + parts[index + 2] : '');
+  const rewritten = copies.map(copy => {
+    const line = rewritePrintingLine(original, parsed, copy, newline);
+    const check = parseLine(line.trim());
+    if (!check || check.quantity !== (copy.quantity ?? parsed.quantity) || check.name !== parsed.name || check.setCode !== copy.setCode ||
+        check.collectorNumber !== copy.collectorNumber || check.isFoil !== (copy.isFoil ?? parsed.isFoil) ||
+        check.printingId !== copy.printingId || check.isCommander !== parsed.isCommander || check.isSB !== parsed.isSB) {
+      throw new Error(`Check the printing and annotations for ${parsed.name} before refreshing. The current version was preserved.`);
+    }
+    return line;
+  });
+  if (hasComment) parts[index + 1] = parts[index + 2] = '';
+  parts[index] = rewritten.join(newline);
+}
+
+function rewritePrintingLine(line, parsed, { setCode, collectorNumber, printingId, quantity = parsed.quantity, isFoil = parsed.isFoil }, newline) {
   if (parsed.setCode === setCode && parsed.collectorNumber === collectorNumber &&
-      parsed.quantity === quantity && parsed.isFoil === isFoil) return line;
+      parsed.quantity === quantity && parsed.isFoil === isFoil && parsed.printingId === printingId) return line;
+  line = line.split(/\r?\n/, 1)[0];
   const trimmed = line.trimEnd();
   const prefix = trimmed.match(SB_PREFIX)?.[0] ?? trimmed.slice(0, trimmed.length - trimmed.trimStart().length);
   const card = trimmed.slice(prefix.length);
-  const { text: body } = stripDecorations(card);
+  const { text: body, pinRange } = stripDecorations(card);
+  const decorations = pinRange ? card.slice(body.length, pinRange[0]) + card.slice(pinRange[1]) : card.slice(body.length);
   const format = body.match(INDEXED_CARD_LINE);
   const nameAndQuantity = format
     ? body.slice(0, format.indices[2][1]).trimEnd().replace(/^\d+/, value => quantity === parsed.quantity ? value : String(quantity))
@@ -601,13 +695,13 @@ function rewritePrintingLine(line, parsed, { setCode, collectorNumber, quantity 
   const edition = setCode ? ` (${setCode})` : '';
   const collector = !collectorNumber ? '' : format?.[5] ? ` ${collectorNumber}` : ` [${collectorNumber}]`;
   const finish = isFoil ? format?.[6] || ' *F*' : '';
-  return `${prefix}${nameAndQuantity}${edition}${collector}${finish}${card.slice(body.length)}${line.slice(trimmed.length)}`;
+  return `${prefix}${nameAndQuantity}${edition}${collector}${finish}${decorations}${line.slice(trimmed.length)}${printingAnnotation(printingId).replace('\n', newline)}`;
 }
 
 function rewriteCsvPrintings(parts, choices, includeSideboard) {
   return rewriteCsvRows(parts, (_index, card) => {
     const choice = card && (!card.sideboard || includeSideboard) && choices.get(printCardKey(card.entry));
-    if (!choice || (choice.setCode === card.entry.setCode && choice.collectorNumber === card.entry.collectorNumber)) return;
+    if (!choice || (choice.setCode === card.entry.setCode && choice.collectorNumber === card.entry.collectorNumber && choice.printingId === card.entry.printingId)) return;
     return [{ ...card.entry, ...choice }];
   });
 }
@@ -620,7 +714,7 @@ function rewriteCsvRows(parts, replacementsForRow) {
   const appended = new Map();
   const fields = [
     ['setIdx', 'set code', 'setCode'], ['collectorIdx', 'collector number', 'collectorNumber'],
-    ['foilIdx', 'finish', 'isFoil'], ['qtyIdx', 'quantity', 'quantity'],
+    ['idIdx', 'scryfall ID', 'printingId'], ['foilIdx', 'finish', 'isFoil'], ['qtyIdx', 'quantity', 'quantity'],
   ];
   for (let index = header + 2; index < parts.length; index += 2) {
     const card = csvCard(splitCsvLine(parts[index]), columns);
@@ -688,6 +782,7 @@ function parseLines(lines) {
         setCode: parsed.setCode || '',
         collectorNumber: parsed.collectorNumber || '',
         isFoil: parsed.isFoil || false,
+        ...(parsed.printingId && { printingId: parsed.printingId }),
       });
     }
   }
@@ -703,12 +798,15 @@ export function parse(rawText) {
   // Try CSV first
   if (isCSV(rawText)) {
     const result = parseCSV(rawText);
-    if (result) return { ...result, problems: [] };
+    if (result) return { ...result, problems: deckTextIncompatibilities(rawText) };
   }
 
   const problems = deckTextIncompatibilities(rawText);
   const sections = { main: [], sideboard: [], commander: [] };
-  for (const { line, section } of sectionedLines(rawText.split(/\r?\n/))) sections[section].push(line);
+  const rejected = new Set(problems.map(problem => problem.line));
+  for (const { index, line, section } of sectionedLines(rawText.split(/\r?\n/))) {
+    if (!rejected.has(index + 1)) sections[section].push(line);
+  }
   const mainResult = parseLines(sections.main);
   const sideResult = parseLines(sections.sideboard);
   const cmdResult = parseLines(sections.commander);

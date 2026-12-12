@@ -8,13 +8,13 @@ import PrintStackGuide from './PrintStackGuide';
 import PrintArtPicker from './PrintArtPicker';
 import PrintTokenPicker from './PrintTokenPicker';
 import { addPrintTokens, extraCardEdit, printTokenSourceCards, reconcileExtraCardSelections, reviewedTokenSidesMatch } from '../lib/printTokenSelection';
-import { printCardKey } from '../lib/printSelection';
+import { extraArtKey, extraArtSourceKey, printCardKey } from '../lib/printSelection';
 import PrintBatchSwaps from './PrintBatchSwaps';
 import PrintFoilProfileSelect from './PrintFoilProfileSelect';
 import PrintRegenerationDialog from './PrintRegenerationDialog';
 import PrintListReview from './PrintListReview';
 import PrintQueue from './PrintQueue';
-import { batchDetailRefresh, loadPrintCreationIntent, discardLegacyPrintListDrafts, clearResolvedPrintCreationIntent, printArtOverridesAfterSave, printCreationRequestKey, printReviewReady, printReviewSummary, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, rejectedPrintCreation, waitingPrintArtifact } from '../lib/printReview';
+import { artAfterSourceChange, reviewedArtChoice, reviewedArtScopesMatch, batchDetailRefresh, loadPrintCreationIntent, discardLegacyPrintListDrafts, clearResolvedPrintCreationIntent, printArtOverridesAfterSave, printCreationRequestKey, printReviewReady, printReviewSummary, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, rejectedPrintCreation, waitingPrintArtifact } from '../lib/printReview';
 import { CROWNED_A4_PORTRAIT_SIX_PRESET, PRINT_PAPER, availablePrintFoilProfiles, availablePrintPaperChoices, foilProfileLabel, isCrownedPrintPreset, isDahlePrintPreset, isPortraitPrintPreset, loadDefaultPrintPaper, newPrintPaperChoice, printMarksLabel, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, selectAvailablePrintPaper, stationPaperChoice } from '../lib/printPaper';
 import { useAuth } from '../context/AuthContext';
 import './PrintPanel.css';
@@ -214,7 +214,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
   const stagedArt = tokensOnly ? [] : pendingArt;
   const deckArtChoices = stagedArt.filter(choice => choice.saveToDeck);
   const unavailableArtChoices = deckArtChoices.filter(choice => choice.unavailable);
-  const selectedArtChoice = pendingArt.find(choice => choice.selectionKey === selectedArtCard?.selectionKey);
+  const selectedArtChoice = reviewedArtChoice(pendingArt, selectedArtCard);
   const newDeckVersionNeedsReview = latestTargetChanged || (!tokensOnly && deckArtConflict) || (!!plan?.target && target !== 'latest' && Number(target) !== plan.target.id);
   const canSaveArtToDeck = !standalone && !tokensOnly && !!plan?.target?.textHash && plan.target.id === snapshots[0]?.id
     && !newDeckVersionNeedsReview && selectedArtCard?.baseQuantity > 0;
@@ -380,7 +380,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       if (!previous.length) return previous;
       const extraKeys = new Set(printTokenSourceCards(additionalCardText, true).map(printCardKey));
       const sourceKeys = new Set(printTokenSourceCards(nextSourceText, true).map(printCardKey));
-      return previous.filter(item => extraKeys.has(item.selectionKey) || (item.tokenSides && sourceKeys.has(item.selectionKey)));
+      return artAfterSourceChange(previous, extraKeys, sourceKeys);
     });
     setPendingArt([]);
     setDeckArtConflict(false);
@@ -454,24 +454,34 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
   function pickArt(choice, saveToDeck) {
     if (!selectedArtCard || requestRef.current || busy) return;
     if (saveToDeck && !canSaveArtToDeck) return;
-    const { selectionKey, displayName } = selectedArtCard;
+    const { displayName } = selectedArtCard;
+    const previousChoice = reviewedArtChoice(printingOverrides, selectedArtCard);
+    const originalKey = selectedArtCard.selectionKey;
+    const selectionKey = !selectedArtCard.baseQuantity && selectedArtCard.additionalQuantity && !previousChoice?.tokenSides
+      ? extraArtKey(extraArtSourceKey(originalKey) ?? originalKey) : originalKey;
     const { id: scryfallId, setCode, collectorNumber } = choice;
+    const baseOnly = !!selectedArtCard.baseQuantity && !selectedArtCard.additionalQuantity && !previousChoice?.tokenSides;
     const printingLabel = [setCode.toUpperCase(), collectorNumber].filter(Boolean).join(' ');
     change(setPendingArt, previous => [
       ...previous.filter(item => item.selectionKey !== selectionKey),
       { selectionKey, scryfallId, displayName, printingLabel, saveToDeck },
     ], true);
-    setPrintingOverrides(previous => [
-      ...previous.filter(item => item.selectionKey !== selectionKey),
-      ...(!saveToDeck ? [{ ...previous.find(item => item.selectionKey === selectionKey), selectionKey, scryfallId }] : []),
-    ]);
+    setPrintingOverrides(previous => {
+      const sourceKey = extraArtSourceKey(selectionKey);
+      const next = previous.filter(item => item.selectionKey !== selectionKey)
+        .map(item => item.selectionKey === sourceKey && !item.tokenSides ? { ...item, baseOnly: true } : item);
+      if (!saveToDeck) next.push({ ...previous.find(item => item.selectionKey === selectionKey), selectionKey, scryfallId, ...(baseOnly && { baseOnly }) });
+      return next;
+    });
     setSelectedArtCard(null);
   }
 
   function resetArt(card) {
     if (requestRef.current || busy) return;
-    change(setPrintingOverrides, printingOverrides.filter(item => item.selectionKey !== card.selectionKey), true);
-    setPendingArt(previous => previous.filter(item => item.selectionKey !== card.selectionKey));
+    const override = reviewedArtChoice(printingOverrides, card);
+    const staged = reviewedArtChoice(pendingArt, card);
+    change(setPrintingOverrides, printingOverrides.filter(item => item !== override), true);
+    setPendingArt(previous => previous.filter(item => item !== staged));
   }
 
   function openTokens() {
@@ -535,10 +545,14 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       return;
     }
     const oldExtras = new Set(printTokenSourceCards(before.text, true).map(printCardKey));
-    const retained = new Set([...printTokenSourceCards(text, true).map(printCardKey),
+    const currentExtras = new Set(printTokenSourceCards(text, true).map(printCardKey));
+    const retained = new Set([...currentExtras,
       ...[...(plan?.cards || []), ...(plan?.removedCards || []), ...(plan?.excludedBasicLands || [])]
         .filter(card => card.baseQuantity > 0).map(card => card.selectionKey)]);
-    const keep = item => !oldExtras.has(item.selectionKey) || retained.has(item.selectionKey);
+    const keep = item => {
+      const key = extraArtSourceKey(item.selectionKey);
+      return key === null ? !oldExtras.has(item.selectionKey) || retained.has(item.selectionKey) : currentExtras.has(key);
+    };
     setPrintingOverrides(previous => previous.filter(keep));
     setPendingArt(previous => previous.filter(keep));
   }
@@ -661,6 +675,9 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       });
       if (revision !== revisionRef.current) return;
       if (tokensOnly && (data.plan.mode !== 'tokens' || data.plan.target?.id !== tokenInput.snapshotId)) throw new Error('The server did not review the selected deck tokens. Review the list again.');
+      if (!tokensOnly && !reviewedArtScopesMatch(nextOverrides, data.plan.printingOverrides)) {
+        throw new Error('The server could not confirm separate source and extra artwork. Refresh the app and review again.');
+      }
       if (!reviewedTokenSidesMatch(tokensOnly ? tokenInput.printingOverrides : nextOverrides, data.plan.printingOverrides)) {
         throw new Error('The server did not confirm your selected token faces and quantities. Refresh the app and review the list again.');
       }
@@ -1097,7 +1114,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       {capabilities.stationConfigured && !capabilities.canQueue && <p>Your administrator can enable household queue access. You can still download PDFs.</p>}
       <a href="#print-station">Open Printer</a>
     </details>
-    {selectedArtCard && <PrintArtPicker card={selectedArtCard} currentScryfallId={selectedArtChoice?.scryfallId || printingOverrides.find(item => item.selectionKey === selectedArtCard.selectionKey)?.scryfallId || (selectedArtCard.artSource === 'scryfall' ? selectedArtCard.scryfallId : null)} stagedSaveToDeck={selectedArtChoice?.saveToDeck} onChoose={pickArt} onClose={() => setSelectedArtCard(null)} canSaveToDeck={canSaveArtToDeck} disabled={busy || creationPending || newDeckVersionNeedsReview} />}
+    {selectedArtCard && <PrintArtPicker card={selectedArtCard} currentScryfallId={selectedArtChoice?.scryfallId || reviewedArtChoice(printingOverrides, selectedArtCard)?.scryfallId || (selectedArtCard.artSource === 'scryfall' ? selectedArtCard.scryfallId : null)} stagedSaveToDeck={selectedArtChoice?.saveToDeck} onChoose={pickArt} onClose={() => setSelectedArtCard(null)} canSaveToDeck={canSaveArtToDeck} disabled={busy || creationPending || newDeckVersionNeedsReview} />}
     {tokenPicker && <PrintTokenPicker source={tokenPicker.source} tokensOnly={tokensOnly}
       initialSelections={tokensOnly ? tokenDraft.selections?.filter(({ token }) => !tokenDraft.excludedCards.includes(printCardKey(token))) : undefined}
       initialDoubleSided={tokensOnly ? tokenDraft.doubleSided : undefined} initialPairEdits={tokensOnly ? tokenDraft.pairEdits : undefined}

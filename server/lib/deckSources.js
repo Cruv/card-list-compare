@@ -83,6 +83,7 @@ export function recordSourceTrackingStatus(userId, deckId, status, message) {
 }
 
 export function sourceFailureMessage(error) {
+  if (error.code === 'incomplete_source_printing') return error.message;
   return error.code === 'unsupported_finish'
     ? 'CLC cannot yet track etched source cards without changing their finish. The saved deck is preserved.'
     : 'The complete provider list is unavailable. CLC will retry without replacing saved snapshots.';

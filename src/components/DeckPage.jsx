@@ -285,7 +285,7 @@ export default function DeckPage({ deckId, initialPrintJobId }) {
       toast(feedback.message, feedback.tone);
       await afterDeckChanged();
     } catch (err) {
-      toast.error(err.message || 'Refresh failed');
+      toast.error(err.data?.message || err.message || 'Refresh failed');
     } finally {
       setRefreshing(false);
     }

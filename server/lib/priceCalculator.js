@@ -27,7 +27,7 @@ export async function computeDeckPrices(deckId, snapshot) {
     [defaultPrices, specificPrices] = await Promise.all([
       fetchCardPrices(entries.map(entry => entry.displayName)),
       fetchSpecificPrintingPrices(entries.map(entry => ({
-        name: entry.displayName, set: entry.setCode, collectorNumber: entry.collectorNumber,
+        name: entry.displayName, set: entry.setCode, collectorNumber: entry.collectorNumber, ...(entry.printingId && { printingId: entry.printingId }),
       }))),
     ]);
   } catch (error) {
@@ -46,8 +46,8 @@ export async function computeDeckPrices(deckId, snapshot) {
     const cheapestPrice = Math.min(...budgetOptions);
 
     let price = cheapestPrice;
-    if (entry.setCode && entry.collectorNumber) {
-      const exact = specificPrices.get(printingKey(entry.setCode, entry.collectorNumber));
+    if (entry.printingId || (entry.setCode && entry.collectorNumber)) {
+      const exact = specificPrices.get(printingKey(entry.setCode, entry.collectorNumber, entry.printingId));
       price = entry.isFoil ? exact?.priceUsdFoil : exact?.priceUsd;
       if (!validPrice(price) || normalizeCardName(exact.name) !== normalizeCardName(entry.displayName)) return null;
     }

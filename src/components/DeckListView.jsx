@@ -219,6 +219,7 @@ function DeckSection({ sectionName, cards, cardMap, layout, onInspect, metadataL
         name: entry.displayName,
         quantity: entry.quantity,
         setCode: entry.setCode || '',
+        printingId: entry.printingId,
         collectorNumber: entry.collectorNumber || '',
         isFoil: entry.isFoil || false,
       });

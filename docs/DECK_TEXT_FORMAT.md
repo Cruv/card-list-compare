@@ -28,6 +28,19 @@ disagree, the tests win.
 
 Collector numbers accept letters, digits, underscores, hyphens, and the promo marks `★`, `†`, and `‡`.
 
+An exact Scryfall printing can be recorded on a comment immediately below its card.
+The UUID selects one scan, including its language. For example:
+
+```text
+1 Sol Ring (c21) [263] *F*
+# [scryfall:4cbc6901-6a4a-4d0a-83ea-7eefa3b35021]
+```
+
+Move the comment with the card when editing. A reader that ignores comments still sees the
+card's name, quantity, set, collector number and finish. CLC also recognizes an inline
+`[scryfall:<UUID>]` suffix. New Archidekt snapshots and saved printing choices use the
+comment form. Archidekt CSV uses the existing `scryfall ID` column for this identifier.
+
 Structure lines (defined in `src/lib/constants.js`):
 
 - Board headers include `Sideboard`/`SB`, `Mainboard`/`Main`/`Deck`, and `Commander`/`Commanders`/`Command Zone`. They accept an optional trailing `:` or `.` and an optional `#` or `//` prefix.
@@ -141,13 +154,14 @@ Each entry has the following fields.
   setCode: string,          // '' when absent
   collectorNumber: string,  // '' when absent
   isFoil: boolean,
+  printingId?: string,       // exact Scryfall printing UUID, when available
 }
 ```
 
 Map keys come from `cardIdentityKey` in `src/lib/cardIdentity.js`. A line without
 set, collector number or foil metadata uses its normalized lowercase full name.
 Otherwise the key is `name|set|collector|finish`, with `foil` or `nonfoil` as the
-finish. Name whitespace/apostrophes and set/collector casing are normalized for
+finish. A pinned entry appends `|<printing UUID>` to this key. Name whitespace/apostrophes and set/collector casing are normalized for
 keys while the entry retains its displayed metadata. Set-only and foil-only
 lines stay distinct from bare names. Equal collector numbers from different
 sets and foil/nonfoil copies never merge.

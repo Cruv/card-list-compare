@@ -68,7 +68,7 @@ Entries expose `displayName` (never `.name`); `parsed.commanders` is a flat
 string array; map keys come from `cardIdentityKey` in `src/lib/cardIdentity.js`
 (normalized full lowercase name, or `name|set|collector|finish`). Metadata keys
 include lowercase set and collector number plus `foil`/`nonfoil`, including
-partial set-only or foil-only lines. Enforced by the "parser entry contract" tests. Past
+partial set-only or foil-only lines. When supplied, a Scryfall printing UUID extends the key so language variants remain distinct. Enforced by the "parser entry contract" tests. Past
 production crashes (v2.17.0, v2.18.1) came from server routes assuming
 `entry.name` or destructuring commanders as Map entries.
 

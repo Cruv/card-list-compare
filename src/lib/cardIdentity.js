@@ -1,3 +1,19 @@
+/** Canonical provider printing ID. An oracle ID identifies the card across printings. */
+export function normalizePrintingId(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+    ? value.toLowerCase() : '';
+}
+
+export function isArchidektExcluded(entry) {
+  return Array.isArray(entry?.categories) && entry.categories.some(category =>
+    ['maybeboard', 'considering'].includes(String(category?.name ?? category).trim().toLowerCase()));
+}
+
+export function printingAnnotation(id) {
+  const normalized = normalizePrintingId(id);
+  return normalized ? `\n# [scryfall:${normalized}]` : '';
+}
+
 /** Normalize spelling for stable keys without changing the displayed card name. */
 export function normalizedName(name) {
   return String(name || '')
@@ -24,7 +40,8 @@ export function cardIdentityKey(card) {
   const set = String(card.setCode ?? card.set ?? '').trim().toLowerCase();
   const collector = String(card.collectorNumber ?? card.collector_number ?? '').trim().toLowerCase();
   const foil = Boolean(card.isFoil);
-  return set || collector || foil
-    ? `${name}|${set}|${collector}|${foil ? 'foil' : 'nonfoil'}`
+  const id = normalizePrintingId(card.printingId);
+  return set || collector || foil || id
+    ? `${name}|${set}|${collector}|${foil ? 'foil' : 'nonfoil'}${id ? `|${id}` : ''}`
     : name;
 }

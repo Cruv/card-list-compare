@@ -1,6 +1,6 @@
 import { parse } from './parser';
 import { dahleGuideFields, isDahlePrintPreset, isFoilProfile, isPrintPaperSize, matchesPrintPreset, printPaperChoice, PRINT_PAPER, validDahleGuideOptions } from './printPaper';
-import { printCardKey } from './printSelection';
+import { extraArtKey, extraArtSourceKey, printCardKey } from './printSelection';
 
 export function batchDetailRefresh(jobs, activity, focusedId) {
   const summaries = new Map([...activity.jobs, ...activity.watchedJobs].map(row => [row.id, row]));
@@ -76,6 +76,38 @@ export function printReviewReady(plan) {
   });
 }
 
+export function reviewedArtChoice(choices, card) {
+  if (!card) return undefined;
+  // Before the next review, an extra-only row still carries its original key.
+  if (!card.baseQuantity && card.additionalQuantity && !extraArtSourceKey(card.selectionKey)) {
+    const extra = choices.find(item => item.selectionKey === extraArtKey(card.selectionKey));
+    if (extra) return extra;
+  }
+  return choices.find(item => item.selectionKey === card.selectionKey && (!item.baseOnly || card.baseQuantity));
+}
+
+export function reviewedArtScopesMatch(requested, reviewed = []) {
+  return requested.filter(item => item.baseOnly || extraArtSourceKey(item.selectionKey)).every(choice =>
+    reviewed.some(item => item.selectionKey === choice.selectionKey && item.scryfallId === choice.scryfallId && item.baseOnly === choice.baseOnly));
+}
+
+/** Preserve only the share of a reviewed art choice that belongs to surviving extras. */
+export function artAfterSourceChange(overrides, extraKeys, sourceKeys) {
+  const retained = new Map();
+  for (const choice of overrides) {
+    const extraKey = extraArtSourceKey(choice.selectionKey);
+    if (extraKey !== null) {
+      if (extraKeys.has(extraKey)) retained.set(choice.selectionKey, choice);
+    } else if (choice.tokenSides) {
+      if (extraKeys.has(choice.selectionKey) || sourceKeys.has(choice.selectionKey)) retained.set(choice.selectionKey, choice);
+    } else if (!choice.baseOnly && extraKeys.has(choice.selectionKey)) {
+      const key = extraArtKey(choice.selectionKey);
+      if (!retained.has(key)) retained.set(key, { ...choice, selectionKey: key });
+    }
+  }
+  return [...retained.values()];
+}
+
 export function printArtOverridesAfterSave(overrides, choices, artSource, additionalText, includeSideboard) {
   const parsed = parse(additionalText);
   const extras = new Set([...parsed.mainboard.values(), ...(includeSideboard ? parsed.sideboard.values() : [])].map(printCardKey));
@@ -91,8 +123,9 @@ export function printArtOverridesAfterSave(overrides, choices, artSource, additi
   }
   for (const { previousSelectionKey, selectionKey, scryfallId } of choices) {
     if (previousSelectionKey !== selectionKey && !savedKeys.has(previousSelectionKey)
-      && extras.has(previousSelectionKey) && !next.has(previousSelectionKey)) {
-      next.set(previousSelectionKey, { selectionKey: previousSelectionKey, scryfallId });
+      && extras.has(previousSelectionKey) && !next.has(previousSelectionKey) && !next.has(extraArtKey(previousSelectionKey))) {
+      const key = extraArtKey(previousSelectionKey);
+      next.set(key, { selectionKey: key, scryfallId });
     }
   }
   return [...next.values()];

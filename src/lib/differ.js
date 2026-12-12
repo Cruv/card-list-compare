@@ -32,7 +32,7 @@ function collapseCompositeKeys(map, compositeKeys, bare) {
   }
   // Multiple printings do not identify one artwork. Keep the name and count,
   // but do not attach the first printing's set to an aggregate of many sets.
-  map.set(bare, { ...bestEntry, quantity: totalQty, setCode: '', collectorNumber: '', isFoil: false });
+  map.set(bare, { ...bestEntry, printingId: undefined, quantity: totalQty, setCode: '', collectorNumber: '', isFoil: false });
 }
 
 /**
@@ -87,6 +87,24 @@ function normalizeDFCKeys(map) {
   }
 }
 
+// Learning a UUID for an already-specified legacy printing doesn't change its
+// artwork. Reserve quantities already matched on both sides before aligning pins.
+function matchLegacyPrintings(legacySide, pinnedSide) {
+  for (const [pinKey, pinned] of pinnedSide) {
+    if (!pinned.printingId) continue;
+    const locator = pinKey.slice(0, pinKey.lastIndexOf('|'));
+    const legacy = legacySide.get(locator);
+    if (!legacy) continue;
+    const matched = legacySide.get(pinKey)?.quantity || 0;
+    const available = legacy.quantity - (pinnedSide.get(locator)?.quantity || 0);
+    const count = Math.min(available, pinned.quantity - matched);
+    if (count <= 0) continue;
+    legacySide.set(pinKey, { ...pinned, quantity: matched + count });
+    if (legacy.quantity === count) legacySide.delete(locator);
+    else legacySide.set(locator, { ...legacy, quantity: legacy.quantity - count });
+  }
+}
+
 function diffSection(beforeMap, afterMap) {
   const cardsIn = [];
   const cardsOut = [];
@@ -99,6 +117,8 @@ function diffSection(beforeMap, afterMap) {
   // This must run before composite key remapping so the name indexes are correct.
   normalizeDFCKeys(before);
   normalizeDFCKeys(after);
+  matchLegacyPrintings(before, after);
+  matchLegacyPrintings(after, before);
 
   // Collapse any name that appears as both bare and composite within a side, so
   // the comparison below sees one entry per name and does not fabricate diffs (H5).
@@ -157,9 +177,9 @@ function diffSection(beforeMap, afterMap) {
     const isFoil = printing?.isFoil || false;
 
     if (beforeQty === 0 && afterQty > 0) {
-      cardsIn.push({ name: displayName, quantity: afterQty, setCode, collectorNumber, isFoil });
+      cardsIn.push({ name: displayName, quantity: afterQty, setCode, collectorNumber, isFoil, ...(printing?.printingId && { printingId: printing.printingId }) });
     } else if (beforeQty > 0 && afterQty === 0) {
-      cardsOut.push({ name: displayName, quantity: beforeQty, setCode, collectorNumber, isFoil });
+      cardsOut.push({ name: displayName, quantity: beforeQty, setCode, collectorNumber, isFoil, ...(printing?.printingId && { printingId: printing.printingId }) });
     } else if (beforeQty !== afterQty) {
       quantityChanges.push({
         name: displayName,
@@ -169,6 +189,7 @@ function diffSection(beforeMap, afterMap) {
         setCode,
         collectorNumber,
         isFoil,
+        ...(printing?.printingId && { printingId: printing.printingId }),
       });
     }
   }
@@ -200,9 +221,11 @@ function diffSection(beforeMap, afterMap) {
       oldSetCode: outCard.setCode,
       oldCollectorNumber: outCard.collectorNumber,
       oldIsFoil: outCard.isFoil,
+      ...(outCard.printingId && { oldPrintingId: outCard.printingId }),
       newSetCode: inCard.setCode,
       newCollectorNumber: inCard.collectorNumber,
       newIsFoil: inCard.isFoil,
+      ...(inCard.printingId && { newPrintingId: inCard.printingId }),
     });
 
     // Remove from both arrays

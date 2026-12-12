@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { parse, parseLine, deckTextIncompatibilities } from '../../src/lib/parser.js';
 import { COMMENT_LINE, MAINBOARD_HEADER, SIDEBOARD_HEADER, COMMANDER_HEADER } from '../../src/lib/constants.js';
-import { printCardKey, isBasicLand } from '../../src/lib/printSelection.js';
+import { extraArtKey, extraArtSourceKey, parsePrintCardKey, printCardKey, isBasicLand } from '../../src/lib/printSelection.js';
 import { normalizeCardName, normalizedName } from '../../src/lib/cardIdentity.js';
 import { get } from '../db.js';
 import { fetchCardImageUrls } from './scryfallImages.js';
@@ -15,15 +15,16 @@ export const MAX_PRINT_LIST_NAME_LENGTH = 120;
 export const PRINT_METADATA_TIMEOUT_MS = 60_000;
 export const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 export function printError(message, status = 400) { return Object.assign(new Error(message), { status }); }
-const identity = card => `${normalizeCardName(card.displayName)}|${(card.setCode || '').toLowerCase()}|${String(card.collectorNumber || '').toLowerCase()}`;
-const hasPrinting = card => !!(card.setCode || card.collectorNumber);
+const locator = card => `${normalizeCardName(card.displayName)}|${(card.setCode || '').toLowerCase()}|${String(card.collectorNumber || '').toLowerCase()}`;
+const identity = card => card.printingId ? `${locator(card)}|${card.printingId}` : locator(card);
+const hasPrinting = card => !!(card.printingId || card.setCode || card.collectorNumber);
 const SCRYFALL_PRINTING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function entries(text, includeSideboard, label) {
   const deck = parse(text);
   if (deck.problems.length) {
     const [problem] = includeSideboard ? deck.problems : deckTextIncompatibilities(text, { includeSideboard });
-    if (problem) throw printError(`${label} line ${problem.line} uses the unsupported etched finish (*E*).`);
+    if (problem) throw printError(`${label} ${problem.reason.replace(/^Line /, 'line ')}`);
   }
   const result = new Map();
   for (const card of [...deck.mainboard.values(), ...(includeSideboard ? deck.sideboard.values() : [])]) {
@@ -35,17 +36,50 @@ function entries(text, includeSideboard, label) {
   return result;
 }
 
+function consumeCopies(card, old) {
+  if (!card || !old?.quantity) return;
+  const count = Math.min(card.quantity, old.quantity);
+  card.quantity -= count;
+  old.quantity -= count;
+}
+
+function consumeQueue(card, queue) {
+  while (card.quantity && queue && queue.index < queue.cards.length) {
+    const old = queue.cards[queue.index];
+    consumeCopies(card, old);
+    if (!old.quantity) queue.index++;
+  }
+}
+
 /** Physical copies aggregate zones and ignore foil (home printing cannot reproduce it). */
 export function planPhysicalCopies(targetText, baselineText, { includeSideboard = false, replacePrintings = true, maxCopies = MAX_PRINT_COPIES } = {}) {
   const target = entries(targetText, includeSideboard, 'Target list');
   const baseline = entries(baselineText || '', includeSideboard, 'Baseline list');
   const remaining = [...target.values()].map(card => ({ ...card }));
-  // Preserve exact existing copies before spending unspecified/name-only counts.
+  // Reserve every exact source row before assigning less-specific old copies.
+  // Otherwise adding a pinned variant next to an existing legacy row can print
+  // the legacy row instead of the newly added art.
+  for (const card of remaining) consumeCopies(card, baseline.get(identity(card)));
+  const unpinnedTargets = new Map();
+  const pins = new Map();
+  for (const old of baseline.values()) {
+    if (!old.quantity || !old.printingId) continue;
+    const key = `${normalizeCardName(old.displayName)}|${old.printingId}`;
+    if (!pins.has(key)) pins.set(key, { cards: [], index: 0 });
+    pins.get(key).cards.push(old);
+  }
   for (const card of remaining) {
-    const old = baseline.get(identity(card));
-    const consumed = Math.min(card.quantity, old?.quantity || 0);
-    card.quantity -= consumed;
-    if (old) old.quantity -= consumed;
+    if (!card.quantity) continue;
+    if (card.printingId) {
+      // The same UUID still identifies the face if an incomplete locator was filled in.
+      consumeQueue(card, pins.get(`${normalizeCardName(card.displayName)}|${card.printingId}`));
+      if (card.quantity) consumeCopies(card, baseline.get(locator(card)));
+    } else {
+      unpinnedTargets.set(locator(card), card);
+    }
+  }
+  for (const old of baseline.values()) {
+    if (old.quantity && old.printingId) consumeCopies(unpinnedTargets.get(locator(old)), old);
   }
   const byName = new Map();
   for (const old of baseline.values()) {
@@ -64,13 +98,7 @@ export function planPhysicalCopies(targetText, baselineText, { includeSideboard 
     const group = byName.get(normalizeCardName(card.displayName));
     if (!group) continue;
     const queue = replacePrintings && hasPrinting(card) ? group.unspecified : group.all;
-    while (card.quantity && queue.index < queue.cards.length) {
-      const old = queue.cards[queue.index];
-      const consumed = Math.min(card.quantity, old.quantity);
-      card.quantity -= consumed;
-      old.quantity -= consumed;
-      if (!old.quantity) queue.index++;
-    }
+    consumeQueue(card, queue);
   }
   const cards = remaining.filter(card => card.quantity > 0);
   const total = cards.reduce((sum, card) => sum + card.quantity, 0);
@@ -192,8 +220,8 @@ function validateStandalonePrintText(text, label = 'Print-list') {
   // Reuse the parser for CSV rows as well as plain card lines. The ordinary
   // parser tolerates invalid rows; a print request must never silently omit one.
   const csv = lines.length > 1 && lines[0].includes(',') && /quantity|count|name|card/i.test(lines[0]);
-  const [problem] = csv ? [] : deckTextIncompatibilities(text);
-  if (problem) throw printError(`${label} line ${problem.line} uses the unsupported etched finish (*E*).`);
+  const [problem] = deckTextIncompatibilities(text);
+  if (problem) throw printError(`${label} ${problem.reason.replace(/^Line /, 'line ')}`);
   const csvHeader = csv && lines[0].split(',').map(field => field.trim().replace(/^"|"$/g, '').toLowerCase());
   if (csv && !csvHeader.some(field => ['name', 'card', 'card name', 'cardname'].includes(field))) {
     throw printError('CSV print lists need a Name or Card column');
@@ -211,13 +239,10 @@ function validateStandalonePrintText(text, label = 'Print-list') {
   }
 }
 
-function printingSelectionTuple(key, label) {
-  if (typeof key !== 'string' || key.length > 1000) throw printError(`Invalid ${label} selection key`);
-  let tuple;
-  try { tuple = JSON.parse(key); } catch { throw printError(`Invalid ${label} selection key`); }
-  if (!Array.isArray(tuple) || tuple.length !== 3 || tuple.some(value => typeof value !== 'string')
-    || printCardKey({ displayName: tuple[0], setCode: tuple[1], collectorNumber: tuple[2] }) !== key) throw printError(`Invalid ${label} selection key`);
-  return tuple;
+function printingSelection(key, label) {
+  const selection = typeof key === 'string' && key.length <= 1000 && parsePrintCardKey(key);
+  if (!selection) throw printError(`Invalid ${label} selection key`);
+  return selection;
 }
 
 function normalizeTokenBacks(value, frontKey, frontId, tokenSides) {
@@ -233,8 +258,9 @@ function normalizeTokenBacks(value, frontKey, frontId, tokenSides) {
     }
     const { selectionKey, quantity } = back;
     const scryfallId = back.scryfallId.toLowerCase();
-    const tuple = printingSelectionTuple(selectionKey, 'token back');
-    if (!tuple.every(Boolean) || tuple.some(value => containsControls(value))) throw printError('Each token back needs an exact name, set and collector number');
+    const printing = printingSelection(selectionKey, 'token back');
+    if (!printing.setCode || !printing.collectorNumber || Object.values(printing).some(value => containsControls(value))) throw printError('Each token back needs an exact name, set and collector number');
+    if (printing.printingId && printing.printingId !== scryfallId) throw printError('The token back printing must match its saved ID');
     if (selectionKey === frontKey || scryfallId === frontId) throw printError('Choose a different token for the back');
     if (keys.has(selectionKey) || ids.has(scryfallId)) throw printError('Combine duplicate token back selections into one quantity');
     keys.add(selectionKey);
@@ -251,7 +277,7 @@ function selectPrintInputs(inputs, options) {
   if (!Array.isArray(excluded) || excluded.length > 1000 || excluded.some(key => typeof key !== 'string' || key.length > 1000)) {
     throw printError('excludedCards must contain at most 1000 card selection keys');
   }
-  for (const key of excluded) printingSelectionTuple(key, 'excluded card');
+  for (const key of excluded) printingSelection(key, 'excluded card');
   const excludedCards = [...new Set(excluded)].sort();
   const overrides = options.printingOverrides ?? [];
   if (!Array.isArray(overrides) || overrides.length > MAX_PRINT_COPIES) throw printError(`printingOverrides must contain at most ${MAX_PRINT_COPIES} selected printings`);
@@ -263,9 +289,14 @@ function selectPrintInputs(inputs, options) {
       || typeof override.scryfallId !== 'string' || !SCRYFALL_PRINTING_ID.test(override.scryfallId)) {
       throw printError('Every selected printing needs a card selection key and a valid Scryfall ID');
     }
-    const tuple = printingSelectionTuple(override.selectionKey, 'printing');
-    const { tokenSides, frontOnlyQuantity } = override;
-    if (tokenSides !== undefined && (!['front', 'both'].includes(tokenSides) || !tuple[1] || !tuple[2])) {
+    const extraKey = extraArtSourceKey(override.selectionKey);
+    const printing = printingSelection(extraKey ?? override.selectionKey, 'printing');
+    const { tokenSides, frontOnlyQuantity, baseOnly } = override;
+    if (baseOnly !== undefined && (baseOnly !== true || extraKey || tokenSides || inputs.mode === 'tokens')) {
+      throw printError('Source-only artwork applies only to source cards.');
+    }
+    if (extraKey && (tokenSides !== undefined || inputs.mode === 'tokens')) throw printError('Extra artwork applies only to added cards.');
+    if (tokenSides !== undefined && (!['front', 'both'].includes(tokenSides) || !printing.setCode || !printing.collectorNumber)) {
       throw printError('Token sides require an exact printing and must be front or both');
     }
     if (frontOnlyQuantity !== undefined && (tokenSides !== 'both' || !Number.isSafeInteger(frontOnlyQuantity)
@@ -277,7 +308,7 @@ function selectPrintInputs(inputs, options) {
     const tokenBacks = normalizeTokenBacks(override.tokenBacks, override.selectionKey, scryfallId, tokenSides);
     totalBacks += tokenBacks?.reduce((sum, back) => sum + back.quantity, 0) ?? 0;
     if (totalBacks > MAX_PRINT_COPIES) throw printError(`Choose up to ${MAX_PRINT_COPIES} custom token backs per batch`);
-    selectedPrintings.set(override.selectionKey, { scryfallId, ...(tokenSides === undefined ? {} : { tokenSides }),
+    selectedPrintings.set(override.selectionKey, { scryfallId, ...(baseOnly && { baseOnly }), ...(tokenSides === undefined ? {} : { tokenSides }),
       ...(tokenBacks ? { tokenBacks } : {}), ...(frontOnlyQuantity === undefined ? {} : { frontOnlyQuantity }) });
   }
   const printingOverrides = [...selectedPrintings].sort(([a], [b]) => a.localeCompare(b)).map(([selectionKey, choice]) => ({ selectionKey, ...choice }));
@@ -288,7 +319,10 @@ function selectPrintInputs(inputs, options) {
   const extras = planPhysicalCopies(additionalCardText, '', { includeSideboard: inputs.includeSideboard, maxCopies: Infinity });
   const removedCards = [], excludedBasicLands = [], selected = new Map();
   const add = (card, origin) => {
-    const selectionKey = printCardKey(card);
+    const originalKey = printCardKey(card);
+    const extraKey = extraArtKey(originalKey);
+    const splitExtra = origin === 'additional' && (selectedPrintings.has(extraKey) || selectedPrintings.get(originalKey)?.baseOnly);
+    const selectionKey = splitExtra ? extraKey : originalKey;
     const row = { ...card, selectionKey, baseQuantity: origin === 'base' ? card.quantity : 0, additionalQuantity: origin === 'additional' ? card.quantity : 0 };
     if (origin === 'base' && excludedCards.includes(selectionKey)) { removedCards.push(row); return; }
     if (excludeBasicLands && isBasicLand(card)) { excludedBasicLands.push(row); return; }
@@ -352,8 +386,8 @@ function tokenBackRequests(cards) {
     if (!card.tokenBack) continue;
     const { selectionKey, scryfallId } = card.tokenBack;
     const tokenBackKey = tokenBackLookupKey(card.tokenBack);
-    const [displayName, setCode, collectorNumber] = JSON.parse(selectionKey);
-    requests.set(tokenBackKey, { displayName, setCode, collectorNumber, quantity: 1, tokenSides: 'front',
+    const printing = parsePrintCardKey(selectionKey);
+    requests.set(tokenBackKey, { ...printing, quantity: 1, tokenSides: 'front',
       requestedScryfallId: scryfallId, tokenBackKey });
   }
   return [...requests.values()];
@@ -371,7 +405,7 @@ function applyTokenFacePreference(card, requirePrintedLocator, resolvedBack) {
   const thumbnail = card.thumbnailUrls?.front;
   if (card.tokenBack) {
     const { selectionKey, scryfallId } = card.tokenBack;
-    const [requestedName, setCode, collectorNumber] = JSON.parse(selectionKey);
+    const { displayName: requestedName, setCode, collectorNumber } = parsePrintCardKey(selectionKey);
     const backName = resolvedBack?.faceNames?.[0] || requestedName;
     if (resolvedBack?.scryfallId && (!resolvedBack.isPaperToken || resolvedBack.scryfallId.toLowerCase() !== scryfallId
       || selectionKey !== printCardKey({ ...resolvedBack, displayName: backName }))) {

@@ -1,9 +1,11 @@
-export function formatDeckCardLine(quantity, name, setCode, collectorNumber, isFoil) {
+import { isArchidektExcluded, printingAnnotation } from '../../src/lib/cardIdentity.js';
+
+export function formatDeckCardLine(quantity, name, setCode, collectorNumber, isFoil, printingId) {
   let line = `${quantity} ${name}`;
   if (setCode) line += ` (${setCode})`;
   if (collectorNumber) line += ` [${collectorNumber}]`;
   if (isFoil) line += ' *F*';
-  return line;
+  return line + printingAnnotation(printingId);
 }
 
 // A missing field in a partial response leaves the previous cover alone.
@@ -39,11 +41,11 @@ export function archidektToText(data) {
       typeof c === 'string' ? c.toLowerCase() : (c.name || '').toLowerCase()
     );
 
-    const line = formatDeckCardLine(qty, name, setCode, collectorNumber, modifier === 'Foil');
+    const line = formatDeckCardLine(qty, name, setCode, collectorNumber, modifier === 'Foil', entry.card?.uid);
 
     // Maybeboard/considering cards are skipped even when they also carry a
     // board category — must match the client (src/lib/fetcher.js) exactly.
-    if (categories.includes('maybeboard') || categories.includes('considering')) {
+    if (isArchidektExcluded(entry)) {
       continue;
     }
 

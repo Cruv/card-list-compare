@@ -5,6 +5,11 @@ checkpoint; [CONTRIBUTING.md](../CONTRIBUTING.md) owns workflow, verification an
 procedure. This backlog does not authorize deployment or physical printing. Historical
 results are linked below rather than repeated as work to do.
 
+## Source tracking diagnostics
+
+- Older native Archidekt trackers can lack a source-tracking status record. **Check for updates** reports a card-specific refresh failure, but a background failure on one of these trackers is visible only when the owner checks manually. Extend the saved status to those older trackers.
+- Update the external ManaSync verification harness to use CLC’s one-original ownership contract. The old full harness still calls the retired `withShortages` helper. Scoped HTTP verification of the current contract is recorded in [CURRENT_WORK](CURRENT_WORK.md).
+
 ## Saved artwork — conflict protection implemented
 
 Tracked-deck artwork saves now check a durable revision; stale edits and resets cannot

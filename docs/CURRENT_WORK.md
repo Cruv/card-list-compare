@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## Exact printings on refresh and in Print
+
+- v2.78.2 starts at `1418bee`. Archidekt printing IDs distinguish scans at the same set and collector number. A missing or conflicting identity on an included card stops the refresh and preserves the previous list. Maybeboard and Considering cards are skipped first.
+- Whole snapshot and Changes between resolve bare, set-only and exact copies independently. Batch-only art follows the copies the user picked. Existing batches keep their frozen artwork.
+- December 12 digital checks used Chrome, disposable SQL databases, synthetic artwork and fake station effects. The paired HTTP check verified that ManaSync can mirror and parse the annotated snapshot, keep the text hash, and apply the one-original rule. The older full ManaSync harness still calls CLC's removed `withShortages` function.
+
 ## Archidekt artwork and fresh Print selections
 
 - v2.78.1 starts at `2a6c7ac`. Previously an art-only Archidekt edit advanced the source baseline without updating the saved printing. **Check for updates** repairs that case. A cover-only edit updates the library and deck header without creating a card-list version.

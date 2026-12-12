@@ -1,3 +1,4 @@
+import { printingAnnotation } from '../../src/lib/cardIdentity.js';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -5,11 +6,10 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 
 vi.mock('./archidekt.js', () => ({ fetchDeck: vi.fn() }));
-vi.mock('./enrichDeckText.js', () => ({ enrichDeckText: vi.fn(async text => text) }));
 vi.mock('./priceCalculator.js', () => ({ computeDeckPrices: vi.fn(async () => null) }));
 vi.mock('../middleware/rateLimit.js', () => ({ archidektLimiter: (_req, _res, next) => next() }));
 
-let directory, db, source, snapshots, proposals, fetchDeck, enrich, session, sourceRouter, deckRouter;
+let directory, db, source, snapshots, proposals, fetchDeck, session, sourceRouter, deckRouter;
 const baseText = '1 Sol Ring (CMM) [396]';
 const localText = `${baseText}\n1 Island (DMU) [265]`;
 const changedText = `2 Sol Ring (CMM) [396]`;
@@ -24,7 +24,6 @@ beforeEach(async () => {
   snapshots = await import('./structuredSnapshots.js');
   proposals = await import('./deckProposals.js');
   fetchDeck = (await import('./archidekt.js')).fetchDeck; fetchDeck.mockReset();
-  enrich = (await import('./enrichDeckText.js')).enrichDeckText; enrich.mockReset().mockImplementation(async text => text);
   for (const id of [1, 2]) {
     db.run('INSERT INTO users (id,username,password_hash) VALUES (?,?,?)', [id, `user${id}`, 'test']);
     db.run('INSERT INTO tracked_owners (id,user_id,archidekt_username) VALUES (?,?,?)', [id, id, `owner${id}`]);
@@ -232,6 +231,9 @@ it('retains exact acknowledged and pending source texts after snapshot pruning a
 
 it('treats formatting as equivalent but keeps effective boards, commander, quantities, editions and finish distinct', () => {
   const key = source.sourceTextKey;
+  const id = '977c51ab-fbc3-4b90-abbd-9e5e648b345b';
+  expect(key(`${baseText}${printingAnnotation(id)}`)).toBe(key(`${baseText} [scryfall:${id}]`));
+  expect(key(`${baseText}${printingAnnotation(id)}`)).not.toBe(key(baseText));
   expect(key('1 Sol Ring (CMM) [396]\n1 Island (DMU) 265')).toBe(key('1 Island (dmu) [265]\r\n1 Sol Ring (cmm) 396\r\n'));
   expect(key(localText)).not.toBe(key(`${baseText}\n\n1 Island (DMU) [265]`));
   expect(key('1 Sol Ring (CMM) 396\n\n1 Sol Ring (LCC) 313'))
@@ -247,22 +249,125 @@ it('treats formatting as equivalent but keeps effective boards, commander, quant
   expect(observe(changedText)).toMatchObject({ changed: false, pendingReview: true });
 });
 
-it('ignores enrichment-only drift but follows an explicit provider edition on retained cards', async () => {
+it('preserves old observations and local edits when the next source response lacks an exact printing', async () => {
   observe(baseText, { rawText: '1 Sol Ring' });
-  expect(observe('1 Sol Ring (LCC) [313]', { rawText: '1 Sol Ring' })).toMatchObject({ changed: false, pendingReview: false });
-  expect(state()).toMatchObject({ status: 'synced', baseText, currentText: baseText });
+  expect(observe('1 Sol Ring (LCC) [313]', { rawText: '1 Sol Ring' })).toMatchObject({ changed: false });
   acceptProposal();
-  fetchDeck.mockResolvedValue(upstream(1, { card: { oracleCard: { name: 'Sol Ring' }, edition: { editioncode: 'LEA' } } }));
-  enrich.mockResolvedValue(baseText);
-  expect(await source.refreshArchidektDeck(1, 1)).toMatchObject({ changed: true, pendingReview: false,
-    sourceSync: { sourceText: '1 Sol Ring (LEA)', currentText: '1 Sol Ring (LEA)\n1 Island (DMU) [265]', status: 'local_changes' } });
-  expect(count()).toBe(3);
-  expect(source.preservesSourceIdentity('1 Sol Ring', `${baseText} *F*`)).toBe(false);
-  expect(source.preservesSourceIdentity('1 Sol Ring *F*', baseText)).toBe(false);
-  expect(source.preservesSourceIdentity('1 Sol Ring', baseText)).toBe(true);
-  expect(source.preservesSourceIdentity('2 Sol Ring', baseText)).toBe(false);
+  const before = state();
+  const paper = before.currentSnapshotId;
+  db.run('UPDATE tracked_decks SET paper_snapshot_id=? WHERE id=1', [paper]);
+  for (const set of ['CMM', 'LEA', '']) {
+    fetchDeck.mockResolvedValue(upstream(1, { card: { name: 'Sol Ring', edition: { editioncode: set } } }));
+    for (const preferSourcePrintings of [true, false]) {
+      await expect(source.refreshArchidektDeck(1, 1, { preferSourcePrintings })).rejects.toMatchObject({
+        code: 'incomplete_source_printing', message: expect.stringContaining('Sol Ring'),
+      });
+      expect(state()).toEqual(before);
+    }
+  }
+  expect(count()).toBe(2);
+  expect(db.get('SELECT paper_snapshot_id FROM tracked_decks WHERE id=1').paper_snapshot_id).toBe(Number(paper));
 });
 
+it('updates main-deck artwork even with etched or incomplete cards on the excluded boards', async () => {
+  observe();
+  const incoming = upstream(1, { card: { name: 'Sol Ring', edition: { editioncode: 'CMM' }, collectorNumber: '410' } });
+  incoming.cards.push(
+    { ...upstream().cards[0], modifier: 'Etched', categories: ['Sideboard', { name: 'Maybeboard' }] },
+    { categories: ['Commander', 'Considering'] },
+  );
+  fetchDeck.mockResolvedValue(incoming);
+  expect(await source.refreshArchidektDeck(1, 1, { preferSourcePrintings: true })).toMatchObject({
+    changed: true, deckText: '1 Sol Ring (CMM) [410]',
+  });
+  incoming.cards[1].categories = ['Sideboard'];
+  await expect(source.refreshArchidektDeck(1, 1)).rejects.toMatchObject({ code: 'unsupported_finish' });
+  expect(state().currentText).toBe('1 Sol Ring (CMM) [410]');
+  expect(count()).toBe(2);
+});
+
+it('preserves exact UUIDs when a later source omits them and still supports legacy copies', async () => {
+  const id = '977c51ab-fbc3-4b90-abbd-9e5e648b345b';
+  const other = '82d6daa2-5cfd-44a7-b09e-d9d83c7ad9cd';
+  const entry = upstream().cards[0];
+  const pinned = uid => ({ ...entry, card: { ...entry.card, uid } });
+  fetchDeck.mockResolvedValue({ cards: [entry, pinned(id)] });
+  const first = await source.refreshArchidektDeck(1, 1);
+  expect(first.deckText).toContain(id);
+  fetchDeck.mockResolvedValue({ cards: [pinned(id), entry] });
+  expect((await source.refreshArchidektDeck(1, 1)).changed).toBe(false);
+  fetchDeck.mockResolvedValue({ cards: [entry, entry] });
+  await expect(source.refreshArchidektDeck(1, 1, { preferSourcePrintings: true })).rejects.toMatchObject({
+    code: 'incomplete_source_printing', message: expect.stringContaining('Sol Ring'),
+  });
+  expect(state().currentText).toBe(first.deckText);
+  fetchDeck.mockResolvedValue({ cards: [entry, pinned(other)] });
+  expect((await source.refreshArchidektDeck(1, 1)).deckText).toContain(other);
+  fetchDeck.mockResolvedValue({ cards: [{ ...entry, card: { ...entry.card, lang: 'ja' } }] });
+  await expect(source.refreshArchidektDeck(1, 1)).rejects.toMatchObject({ code: 'incomplete_source_printing' });
+  fetchDeck.mockResolvedValue({ cards: [{ ...entry, language: { code: 'en' } }] });
+  expect((await source.refreshArchidektDeck(1, 1)).deckText).toBe(baseText);
+});
+
+it('protects the first tracked snapshot when its known printing loses its ID', async () => {
+  const id = '977c51ab-fbc3-4b90-abbd-9e5e648b345b';
+  const original = `${baseText}${printingAnnotation(id)}`;
+  addSnapshot(original);
+  fetchDeck.mockResolvedValue(upstream());
+  await expect(source.refreshArchidektDeck(1, 1, { preferSourcePrintings: true })).rejects.toMatchObject({
+    code: 'incomplete_source_printing', message: expect.stringContaining('Sol Ring'),
+  });
+  expect(state()).toMatchObject({ currentText: original, baseText: null });
+  expect(count()).toBe(1);
+});
+
+it('checks the source language against the exact UUID even for an otherwise complete row', async () => {
+  const id = '977c51ab-fbc3-4b90-abbd-9e5e648b345b';
+  observe();
+  const incoming = upstream();
+  incoming.cards[0].card.oracleCard.lang = 'ja';
+  fetchDeck.mockResolvedValue(incoming);
+  await expect(source.refreshArchidektDeck(1, 1)).rejects.toMatchObject({ code: 'incomplete_source_printing' });
+  incoming.cards[0].card.uid = id;
+  const printing = { id, name: 'Sol Ring', set: 'cmm', collector_number: '396' };
+  const lookup = vi.spyOn(globalThis, 'fetch');
+  try {
+    lookup.mockResolvedValueOnce(Response.json({ data: [{ ...printing, lang: 'en' }] }));
+    await expect(source.refreshArchidektDeck(1, 1)).rejects.toMatchObject({ code: 'incomplete_source_printing' });
+    expect(count()).toBe(1);
+    lookup.mockResolvedValueOnce(Response.json({ data: [{ ...printing, lang: 'ja' }] }));
+    expect((await source.refreshArchidektDeck(1, 1)).deckText).toBe(`${baseText}${printingAnnotation(id)}`);
+  } finally { lookup.mockRestore(); }
+});
+
+it('recovers incomplete source rows only by their exact printing IDs and checks the returned card', async () => {
+  observe();
+  const id = '977c51ab-fbc3-4b90-abbd-9e5e648b345b';
+  const incoming = upstream(1, { card: { name: 'Sol Ring', uid: id, edition: { editioncode: 'CMM' } } });
+  const resolved = { id, name: 'Sol Ring', set: 'cmm', collector_number: '410' };
+  const lookup = vi.spyOn(globalThis, 'fetch');
+  fetchDeck.mockResolvedValue(incoming);
+  try {
+    for (const mismatch of [{ id: randomUUID() }, { name: 'Island' }, { set: 'c21' }, { collector_number: null }]) {
+      lookup.mockResolvedValueOnce(Response.json({ data: [{ ...resolved, ...mismatch }] }));
+      await expect(source.refreshArchidektDeck(1, 1, { preferSourcePrintings: true })).rejects.toMatchObject({
+        code: 'incomplete_source_printing', message: expect.stringContaining('Sol Ring'),
+      });
+      expect(state().currentText).toBe(baseText);
+      expect(count()).toBe(1);
+    }
+    incoming.cards.push({ ...incoming.cards[0] });
+    lookup.mockResolvedValueOnce(Response.json({ data: [resolved] }));
+    const refresh = await source.refreshArchidektDeck(1, 1, { preferSourcePrintings: true });
+    expect(refresh.changed).toBe(true);
+    expect(snapshots.structuredCards(refresh.deckText).cards).toEqual([
+      expect.objectContaining({ name: 'Sol Ring', quantity: 2, setCode: 'CMM', collectorNumber: '410', scryfallId: id }),
+    ]);
+    const [url, options] = lookup.mock.lastCall;
+    expect(url).toBe('https://api.scryfall.com/cards/collection');
+    expect(JSON.parse(options.body)).toEqual({ identifiers: [{ id }] });
+  } finally { lookup.mockRestore(); }
+});
 
 it.each(['/1/refresh', '/refresh-all'])('repairs previously ignored artwork on explicit %s while keeping local deck text and the paper version', async url => {
   const provider = '1 Sol Ring (LCC) [313] *F*';
