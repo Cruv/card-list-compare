@@ -31,10 +31,11 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.78.1';
+const APP_VERSION = '2.78.2';
 const WHATS_NEW = [
-  'Refresh your deck cover and card printings from Archidekt',
-  'Start each Print visit with a fresh card selection',
+  'Keep Archidekt artwork, including language variants, when refreshing and printing',
+  'Choose art for extra copies without changing the deck copies beside them',
+  'Resolve name-only printings consistently across Print modes',
 ];
 
 function getResetToken() {
@@ -309,7 +310,7 @@ export default function App() {
           {(beforeText !== comparedLists.beforeText || afterText !== comparedLists.afterText) &&
             <p role="status">These results use your last comparison. Compare again to use the edited lists for printing or export.</p>}
           {(comparedLists.beforeProblems.length > 0 || comparedLists.afterProblems.length > 0) &&
-            <p role="status">This comparison omits unsupported etched cards from {[
+            <p role="status">This comparison omits rows with unsupported finishes or invalid printing IDs from {[
               ['Before', comparedLists.beforeProblems],
               ['After', comparedLists.afterProblems],
             ].filter(([, problems]) => problems.length).map(([label, problems]) =>

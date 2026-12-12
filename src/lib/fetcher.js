@@ -13,6 +13,8 @@
  * OR throws an Error with a user-friendly message.
  */
 
+import { resolveArchidektPrintings } from './archidektPrintings.js';
+import { isArchidektExcluded, printingAnnotation } from './cardIdentity.js';
 import { parseDeckCheckId } from './deckcheck.js';
 import { unsupportedImportFinish } from './parser.js';
 
@@ -82,7 +84,8 @@ async function fetchArchidekt(url, review) {
   }
 
   const data = await res.json();
-  return archidektToText(data, { review });
+  const cards = await resolveArchidektPrintings(data.cards, { review });
+  return archidektToText({ ...data, cards }, { review });
 }
 
 function archidektToText(data, { review = false } = {}) {
@@ -109,8 +112,8 @@ function archidektToText(data, { review = false } = {}) {
 
     let line = `${qty} ${name}`;
     if (setCode) line += ` (${setCode})`;
-    if (collectorNumber) line += ` [${collectorNumber}]`;
-    const maybe = categories.includes('maybeboard') || categories.includes('considering');
+    if (setCode && collectorNumber) line += ` [${collectorNumber}]`;
+    const maybe = isArchidektExcluded(entry);
     if (review && (maybe || !cardName || unsupportedImportFinish(modifier))) {
       skipped.push({ raw: line, reason: maybe ? 'Maybeboard' : !cardName ? 'Missing card name' : `Unsupported finish (${modifier})` });
       continue;
@@ -120,6 +123,7 @@ function archidektToText(data, { review = false } = {}) {
     totalCards += qty;
     if (setCode && collectorNumber) cardsWithMeta += qty;
     if (modifier === 'Foil' || (review && String(modifier).toLowerCase() === 'foil')) line += ` *F*`;
+    line += printingAnnotation(entry.card?.uid);
 
     if (categories.includes('commander') || categories.includes('commanders')) {
       commanderLines.push(line);

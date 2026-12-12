@@ -1,3 +1,4 @@
+import { printingAnnotation } from '../../src/lib/cardIdentity.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { enrichDeckText } from './enrichDeckText.js';
 
@@ -36,6 +37,16 @@ describe('enrichDeckText()', () => {
 
     const result = await enrichDeckText(newText, previousText);
     expect(result).toBe('4 Lightning Bolt (m10) [227]');
+  });
+
+  it('carries an exact UUID through manual enrichment and leaves already pinned rows intact', async () => {
+    const id = '977c51ab-fbc3-4b90-abbd-9e5e648b345b';
+    const pinned = `1 Sol Ring (cmm) [410]${printingAnnotation(id)}`;
+    expect(await enrichDeckText('1 Sol Ring', pinned)).toBe(pinned);
+    expect(await enrichDeckText('1 Sol Ring\r\n', pinned)).toBe(pinned.replace('\n', '\r\n') + '\r\n');
+    const idOnly = `1 Sol Ring${printingAnnotation(id)}`;
+    expect(await enrichDeckText(idOnly, '1 Sol Ring (cmm) [396]')).toBe(idOnly);
+    expect(fetchCardPrintings).not.toHaveBeenCalled();
   });
 
   it('carries forward foil status from previous snapshot', async () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { parseLine } from '../../src/lib/parser.js';
+import { deckLineWithPrinting, parseLine } from '../../src/lib/parser.js';
 import { COMMANDER_HEADER, MAINBOARD_HEADER, SIDEBOARD_HEADER, COMMENT_LINE, COMMENT_PREFIX,
   MAYBEBOARD_HEADER, ABOUT_HEADER } from '../../src/lib/constants.js';
 import { all, get } from '../db.js';
@@ -47,14 +47,14 @@ export function structuredCards(text) {
       unresolvedLines.push({ lineNumber: index + 1, rawLine });
       continue;
     }
-    const card = parseLine(line);
+    const card = parseLine(deckLineWithPrinting(sourceLines, index).trim());
     if (!card || !/^(?:SB:\s*)?\d+\s*(?:x?\s|,)/i.test(line)) {
       unresolvedLines.push({ lineNumber: index + 1, rawLine });
       continue;
     }
     cards.push({ name: card.name, quantity: card.quantity,
       section: card.isSB ? 'sideboard' : card.isCommander ? 'commander' : section,
-      scryfallId: null, oracleId: null, setCode: card.setCode || '',
+      scryfallId: card.printingId || null, oracleId: null, setCode: card.setCode || '',
       collectorNumber: card.collectorNumber || '', finish: card.isFoil ? 'foil' : 'nonfoil',
       lineNumber: index + 1, rawLine });
     sectionHasCards = true;

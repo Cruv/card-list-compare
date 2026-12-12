@@ -1,6 +1,6 @@
 import { get, run, transaction } from '../db.js';
 import { parse, parseLine, rewriteDeckPrintings } from '../../src/lib/parser.js';
-import { printCardKey } from '../../src/lib/printSelection.js';
+import { printCardKey, parsePrintCardKey } from '../../src/lib/printSelection.js';
 import { pruneSnapshots } from './pruneSnapshots.js';
 import { fetchCardImageUrls } from './scryfallImages.js';
 import { latestSnapshot, textHash } from './structuredSnapshots.js';
@@ -12,10 +12,7 @@ function readChoice(input) {
     || typeof scryfallId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(scryfallId)) {
     throw printError('Choose a valid Scryfall printing for a saved deck card.');
   }
-  let key;
-  try { key = JSON.parse(selectionKey); } catch { throw printError('Invalid card selection. Review the deck and try again.'); }
-  if (!Array.isArray(key) || key.length !== 3 || key.some(value => typeof value !== 'string') || !key[0]
-    || printCardKey({ displayName: key[0], setCode: key[1], collectorNumber: key[2] }) !== selectionKey) {
+  if (!parsePrintCardKey(selectionKey)) {
     throw printError('Invalid card selection. Review the deck and try again.');
   }
   return { selectionKey, scryfallId: scryfallId.toLowerCase() };
@@ -93,6 +90,7 @@ export async function savePrintArtToDeck(userId, deckId, input) {
       const name = request.bulk ? card.displayName : 'the saved card';
       throw printError(`This Scryfall printing could not be verified for ${name}. Check the artwork and try again.`, 422);
     }
+    printing.printingId = scryfallId;
     return { previousSelectionKey: selectionKey, selectionKey: printCardKey({ ...card, ...printing }), scryfallId, printing };
   });
   const replacements = verified.filter(choice => choice.selectionKey !== choice.previousSelectionKey)

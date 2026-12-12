@@ -41,7 +41,7 @@ export default function DeckImportReview({ review, baseline, label, onApply, onC
         <strong>{row.quantity}× {row.displayName}</strong>
         <span>{[SECTIONS[row.section], row.setCode?.toUpperCase(), row.collectorNumber && `#${row.collectorNumber}`,
           row.isFoil ? 'Foil' : row.setCode && row.collectorNumber ? 'Nonfoil' : null,
-          !row.setCode || !row.collectorNumber ? 'Exact printing unspecified' : null].filter(Boolean).join(' · ')}</span>
+          row.printingId ? null : !row.setCode || !row.collectorNumber ? 'Exact printing unspecified' : null].filter(Boolean).join(' · ')}{row.printingId && <> · <a href={`https://api.scryfall.com/cards/${row.printingId}?format=image`} target="_blank" rel="noreferrer">View artwork</a></>}</span>
       </li>)}</ul>
       {accepted.length > 20 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAll(value => !value)}>{showAll ? 'Show fewer rows' : `Show all ${accepted.length} rows`}</button>}
     </details>}

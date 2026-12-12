@@ -60,7 +60,7 @@ function exactSourceRows(before, after) {
   for (const [side, entries] of [['beforeQuantity', beforeLines], ['afterQuantity', afterLines]]) {
     for (const entry of entries) {
       const card = entry.card;
-      const key = JSON.stringify([entry.section, card.name.toLowerCase(), card.setCode.toLowerCase(), card.collectorNumber.toLowerCase(), card.finish]);
+      const key = JSON.stringify([entry.section, card.name.toLowerCase(), card.setCode.toLowerCase(), card.collectorNumber.toLowerCase(), card.finish, card.scryfallId || null]);
       const row = rows.get(key) ?? { key, section: entry.section, ...card, beforeQuantity: 0, afterQuantity: 0 };
       row[side] += entry.quantity;
       rows.set(key, row);

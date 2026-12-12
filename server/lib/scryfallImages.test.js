@@ -32,7 +32,7 @@ async function settle(promise) {
   return settled;
 }
 function metadata(data, not_found = []) {
-  fetch.mockResolvedValue(new Response(JSON.stringify({ data, not_found }), { headers: { 'Content-Type': 'application/json' } }));
+  fetch.mockImplementation(async () => Response.json({ data, not_found }));
 }
 
 describe('Scryfall lookup completeness', () => {
@@ -122,6 +122,68 @@ describe('Scryfall lookup completeness', () => {
     expect(value.every(c => c.setCode === 'm10' && c.collectorNumber === '146')).toBe(true);
   });
 
+  it.each([false, true])('resolves each lookup using its own printing in collection response order (reversed: %s)', async reverse => {
+    const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const printing = (n, set, collector_number) => dataCard({ id: id(n), set, collector_number, image_uris: { png: `art-${n}` } });
+    // UUID-selected, collector-selected, preferred in this set, and preferred globally.
+    const variants = [printing(1, 'm10', '146'), printing(2, 'm10', '146'), printing(3, 'm10', '147'), printing(4, 'lea', '161')];
+    fetch.mockImplementation(async (_url, options) => {
+      const result = JSON.parse(options.body).identifiers.map(query => variants[query.id ? 0 : query.collector_number ? 1 : query.set ? 2 : 3]);
+      return Response.json({ data: reverse ? result.reverse() : result });
+    });
+    const rows = [card({ printingId: id(1), quantity: 2 }), card(), card({ collectorNumber: '' }), card({ setCode: '', collectorNumber: '' })];
+    const { value } = await settle(fetchCardImageUrls(rows));
+    expect(value.map(row => [row.scryfallId, row.imageUrls.front, row.quantity])).toEqual(variants.map((v, i) => [v.id, v.image_uris.png, rows[i].quantity]));
+    expect(value[0].printingId).toBe(id(1));
+    expect(value[0]).not.toHaveProperty('requestedScryfallId');
+  });
+
+  it('keeps different pinned printings and separately selected rows even when they share a collector number or final artwork', async () => {
+    const a = 'a1111111-1111-4111-8111-111111111111';
+    const b = 'b2222222-2222-4222-8222-222222222222';
+    const chosen = 'c3333333-3333-4333-8333-333333333333';
+    metadata([dataCard({ id: b }), dataCard({ id: chosen, set: 'lea' }), dataCard({ id: a })]);
+    const rows = [card({ printingId: a }), card({ printingId: b }),
+      card({ printingId: a, requestedScryfallId: chosen, selectionKey: 'base', baseQuantity: 1 }),
+      card({ printingId: a, requestedScryfallId: chosen, selectionKey: 'extra', additionalQuantity: 2, quantity: 2 })];
+    const { value } = await settle(fetchCardImageUrls(rows));
+    expect(value.map(c => c.scryfallId)).toEqual([a, b, chosen, chosen]);
+    expect(value[2]).toMatchObject({ printingId: a, selectionKey: 'base', baseQuantity: 1, quantity: 1, setCode: 'lea' });
+    expect(value[3]).toMatchObject({ printingId: a, selectionKey: 'extra', additionalQuantity: 2, quantity: 2 });
+    expect(JSON.parse(fetch.mock.calls[0][1].body).identifiers).toEqual([{ id: a }, { id: b }, { id: chosen }]);
+  });
+
+  it.each([{ set: 'lea' }, { collector_number: '147' }, { name: 'Giant Growth' }, { id: 'another-id' }])(
+    'rejects mismatched stored printing metadata (%j) without selecting the default', async change => {
+      const printingId = 'a1111111-1111-4111-8111-111111111111';
+      metadata([dataCard({ id: printingId, ...change })]);
+      const { value } = await settle(fetchCardImageUrls([card({ printingId })], { allowIncomplete: true }));
+      expect(value[0]).toMatchObject({ printingId, imageUrls: null, lookupFailures: [{ face: 'card', reason: expect.stringMatching(/printing/i) }] });
+      expect(JSON.parse(fetch.mock.calls[0][1].body).identifiers).toEqual([{ id: printingId }]);
+    });
+
+  it('keeps a missing set-only lookup unresolved when the exact printing succeeds', async () => {
+    fetch.mockImplementation(async (_url, options) => {
+      const { identifiers } = JSON.parse(options.body);
+      return Response.json({ data: identifiers.filter(q => q.collector_number).map(() => dataCard()), not_found: identifiers.filter(q => !q.collector_number) });
+    });
+    const { value } = await settle(fetchCardImageUrls([card({ collectorNumber: '' }), card()], { allowIncomplete: true }));
+    expect(value[0]).toMatchObject({ imageUrls: null, lookupFailures: [{ reason: expect.stringContaining('not found') }] });
+    expect(value[1].imageUrls.front).toBe('https://images.test/bolt.png');
+  });
+
+  it('keeps a DFC back alias and a full name attached to their own provider picks when two fronts share the alias', async () => {
+    const token = front => dataCard({ name: `${front} // Soldier`, id: front, image_uris: undefined,
+      card_faces: [front, 'Soldier'].map(name => ({ name, image_uris: { png: `${front}-${name}` } })) });
+    const rows = ['Angel // Soldier', 'Soldier'].map(displayName => card({ displayName, setCode: '', collectorNumber: '' }));
+    fetch.mockImplementation(async (_url, options) => Response.json({ data: JSON.parse(options.body).identifiers.map(
+      q => token(q.name === 'Soldier' ? 'Knight' : 'Angel')) }));
+    const { value } = await settle(fetchCardImageUrls(rows));
+    expect(value.map(c => c.imageUrls)).toEqual([
+      { front: 'Angel-Angel', back: 'Angel-Soldier' }, { front: 'Knight-Knight', back: 'Knight-Soldier' },
+    ]);
+  });
+
   it('does not substitute a name match for a missing specified printing', async () => {
     metadata([dataCard({ set: 'lea', collector_number: '161' })]);
     const { error } = await settle(fetchCardImageUrls([card()]));
@@ -136,17 +198,48 @@ describe('Scryfall lookup completeness', () => {
   });
 
   it('queries full split and front-face DFC names and keeps their distinct face counts', async () => {
-    metadata([
-      dataCard({ name: 'Who // What // When // Where // Why', set: 'und', collector_number: '75' }),
-      dataCard({ name: 'Malakir Rebirth // Malakir Mire', set: 'znr', collector_number: '111', image_uris: undefined,
-        card_faces: [{ name: 'Malakir Rebirth', image_uris: { png: 'front' } }, { name: 'Malakir Mire', image_uris: { png: 'back' } }] }),
-    ]);
-    const requests = ['Who // What // When // Where // Why', 'Malakir Rebirth // Malakir Mire'].map(displayName => card({ displayName, setCode: '', collectorNumber: '' }));
+    const split = dataCard({ name: 'Who // What // When // Where // Why', set: 'und', collector_number: '75' });
+    const dfc = dataCard({ name: 'Malakir Rebirth // Malakir Mire', set: 'znr', collector_number: '111', image_uris: undefined,
+      card_faces: [{ name: 'Malakir Rebirth', image_uris: { png: 'front' } }, { name: 'Malakir Mire', image_uris: { png: 'back' } }] });
+    fetch.mockImplementation(async (_url, options) => {
+      const { identifiers } = JSON.parse(options.body);
+      const data = identifiers.flatMap(q => q.name === split.name ? [split] : q.name === 'Malakir Rebirth' ? [dfc] : []);
+      return Response.json({ data, not_found: identifiers.filter(q => q.name === dfc.name) });
+    });
+    const requests = [split.name, dfc.name].map(displayName => card({ displayName, setCode: '', collectorNumber: '' }));
     const { value } = await settle(fetchCardImageUrls(requests));
-    expect(JSON.parse(fetch.mock.calls[0][1].body).identifiers.map(i => i.name)).toEqual([
-      'Who', 'Who // What // When // Where // Why', 'Malakir Rebirth', 'Malakir Rebirth // Malakir Mire',
+    expect(fetch.mock.calls.map(([, options]) => JSON.parse(options.body).identifiers.map(i => i.name))).toEqual([
+      [split.name, dfc.name], ['Malakir Rebirth'],
     ]);
     expect(value.map(c => c.isDFC)).toEqual([false, true]);
+  });
+
+  it('does not turn a missing alias into artwork from a sibling DFC or accept a different back through the front-name fallback', async () => {
+    const name = 'Angel // Soldier';
+    const dfc = dataCard({ id: 'angel', name, image_uris: undefined,
+      card_faces: ['Angel', 'Soldier'].map(faceName => ({ name: faceName, image_uris: { png: faceName } })) });
+    fetch.mockImplementation(async (_url, options) => {
+      const { identifiers } = JSON.parse(options.body);
+      return Response.json({ data: [dfc], not_found: identifiers.filter(q => q.name !== name && q.name !== 'Angel') });
+    });
+    const requests = [name, 'Soldier', 'Angel // Treasure'].map(displayName => card({ displayName, setCode: '', collectorNumber: '' }));
+    const { value } = await settle(fetchCardImageUrls(requests, { allowIncomplete: true }));
+    expect(value.map(c => c.imageUrls)).toEqual([{ front: 'Angel', back: 'Soldier' }, null, null]);
+    expect(value.slice(1).every(c => c.lookupFailures.length === 1)).toBe(true);
+  });
+
+  it('keeps a failed generic batch local to its own rows and blocks strict image generation', async () => {
+    fetch.mockImplementation(async (_url, options) => {
+      const { identifiers } = JSON.parse(options.body);
+      return identifiers[0].name ? new Response('unavailable', { status: 503 }) : Response.json({ data: [dataCard()] });
+    });
+    const rows = [card(), card({ setCode: '', collectorNumber: '', quantity: 2 })];
+    const { value } = await settle(fetchCardImageUrls(rows, { allowIncomplete: true }));
+    expect(value[0].lookupFailures).toEqual([]);
+    expect(value[1]).toMatchObject({ imageUrls: null, lookupFailures: [{ quantity: 2, reason: expect.stringContaining('503') }] });
+    const { error } = await settle(fetchCardImageUrls(rows));
+    expect(error).toBeInstanceOf(ImageCompletenessError);
+    expect(error.failures).toEqual(value[1].lookupFailures);
   });
 
   it('reports an absent DFC back URL instead of throwing on missing image_uris', async () => {
@@ -373,11 +466,11 @@ describe('physical image and face completeness', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(cache.getCachedImage.mock.calls.map(args => args[2])).toEqual([null, 'back']);
   });
-  it('never substitutes a set/collector cache entry for an explicitly selected printing ID', async () => {
+  it.each(['requestedScryfallId', 'printingId'])('never substitutes a set/collector cache entry for an explicitly selected printing ID (%s)', async source => {
     cache.getCachedImage.mockReturnValue(PNG);
     fetch.mockImplementation(async () => image());
     const requestedScryfallId = 'a1111111-1111-4111-8111-111111111111';
-    const selected = resolved({ requestedScryfallId, quantity: 2 });
+    const selected = resolved({ [source]: requestedScryfallId, quantity: 2 });
     const { value } = await settle(downloadCardImagesWithCache([resolved(), selected]));
     expect(value).toMatchObject({ totalCards: 3, failures: [], downloadedImages: 3, cachedImages: 2 });
     // The first row's ambiguous persistent hit must not poison the selected ID's

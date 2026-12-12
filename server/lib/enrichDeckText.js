@@ -13,7 +13,7 @@ export async function enrichDeckText(newText, previousText) {
   const parts = newText.split(/(\r?\n)/);
   const rows = [];
   for (const card of inspectDeckImport(newText).accepted) {
-    if (card.collectorNumber) continue;
+    if (card.collectorNumber || card.printingId) continue;
     const index = (card.line - 1) * 2;
     const match = parts[index].trim().match(CARD_LINE_PATTERN);
     // Annotated lines, inline commanders and CSV are left in their original syntax.
@@ -40,9 +40,9 @@ export async function enrichDeckText(newText, previousText) {
     for (const printing of copies) {
       const setCode = card.setCode || printing.setCode;
       const isFoil = card.isFoil || printing.isFoil;
-      const line = formatDeckCardLine(printing.quantity, name, setCode, printing.collectorNumber, isFoil);
+      const line = formatDeckCardLine(printing.quantity, name, setCode, printing.collectorNumber, isFoil, printing.printingId);
       if (!matchesPrintedCard(line, { ...printing, displayName: name, setCode, isFoil })) break;
-      lines.push(line);
+      lines.push(line.replace('\n', newline));
     }
     if (lines.length === copies.length) parts[index] = lines.join(newline);
   }

@@ -698,3 +698,24 @@ describe('printing and export completeness', () => {
     ]);
   });
 });
+
+describe('exact printing annotations', () => {
+  const first = 'ffff0000-0000-4000-a000-000000000001';
+  const second = 'ffff0000-0000-4000-a000-000000000002';
+  const line = '1 Sol Ring (c21) [263] *F* [Ramp]';
+  it('rewrites one exact copy and its comment, retaining nearby notes, finish and line endings', () => {
+    const text = [line, `# [scryfall:${first}]`, '# my own note', line, `# [scryfall:${second}]`].join('\r\n');
+    const copies = [...parse(text).mainboard.values()];
+    expect(copies.map(card => card.printingId)).toEqual([first, second]);
+    const rewritten = rewriteDeckPrinting(text, printCardKey(copies[0]), { setCode: 'c21', collectorNumber: '263', printingId: second });
+    expect(rewritten).toBe(text.replace(first, second));
+    expect([...parse(rewritten).mainboard.values()]).toMatchObject([{ printingId: second, quantity: 2, isFoil: true }]);
+  });
+  it('reads and updates the printing ID in Archidekt CSV without touching other columns', () => {
+    const text = `Quantity,Name,Set Code,Collector Number,Notes,scryfall ID\r\n1,Sol Ring,c21,263,"A, B",${first}`;
+    const [card] = parse(text).mainboard.values();
+    expect(card.printingId).toBe(first);
+    expect(rewriteDeckPrinting(text, printCardKey(card), { setCode: 'c21', collectorNumber: '263', printingId: second }))
+      .toBe(text.replace(first, second));
+  });
+});

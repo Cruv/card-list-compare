@@ -1,4 +1,4 @@
-import { parseLine } from './parser.js';
+import { deckLineWithPrinting, parseLine } from './parser.js';
 import { COMMANDER_HEADER, MAINBOARD_HEADER, SIDEBOARD_HEADER, COMMENT_LINE, COMMENT_PREFIX, ABOUT_HEADER, MAYBEBOARD_HEADER } from './constants.js';
 
 // Ownership and print reporting retain each original line's printing and finish,
@@ -40,12 +40,12 @@ export function deckBridgeLines(text) {
       sectionHasCards = false;
       continue;
     }
-    const parsed = parseLine(line);
+    const parsed = parseLine(deckLineWithPrinting(sourceLines, index).trim());
     if (!parsed) continue;
     const actualSection = parsed.isSB ? 'sideboard' : parsed.isCommander ? 'commander' : section;
     entries.push({ key: `${actualSection}:line:${index + 1}`, quantity: parsed.quantity,
       section: actualSection, card: { name: parsed.name, setCode: parsed.setCode || '',
-        collectorNumber: parsed.collectorNumber || '', finish: parsed.isFoil ? 'foil' : 'nonfoil', language: 'en' } });
+        ...(parsed.printingId && { scryfallId: parsed.printingId }), collectorNumber: parsed.collectorNumber || '', finish: parsed.isFoil ? 'foil' : 'nonfoil', language: 'en' } });
     sectionHasCards = true;
     seenContent = true;
   }

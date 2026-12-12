@@ -316,7 +316,7 @@ try {
   const release = Promise.withResolvers();
   await importing.route(url, async route => {
     await release.promise;
-    await route.fulfill({ json: { cards: [{ quantity: 1, card: { name: 'Late import' } }] } });
+    await route.fulfill({ json: { cards: [{ quantity: 1, card: { name: 'Late import', edition: { editioncode: 'tst' }, collectorNumber: '1' } }] } });
   });
   await importing.getByRole('button', { name: 'Import URL' }).click();
   await importing.getByRole('textbox', { name: 'Cards to print deck URL' }).fill('https://archidekt.com/decks/12345');

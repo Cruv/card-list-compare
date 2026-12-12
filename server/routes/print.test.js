@@ -284,6 +284,7 @@ describe('saving print artwork to the current deck', () => {
     ...card, oracleId: 'lightning-bolt-oracle', scryfallId: card.requestedScryfallId || 'fixture-original',
     layout: 'normal', lookupFailures: [], printingDetails: { setCode: 'plst', collectorNumber: 'M10-146', paper: true, language: 'en', ...printingDetails },
   }));
+  const pinnedKey = (key, id) => JSON.stringify([...JSON.parse(key), id]);
   function reviewed() {
     const row = db.get('SELECT id, deck_text FROM deck_snapshots WHERE tracked_deck_id = 1 ORDER BY created_at DESC, id DESC LIMIT 1');
     return { targetSnapshotId: row.id, targetTextHash: hash(row.deck_text), selectionKey: oldKey, scryfallId: selectedId, includeSideboard: false };
@@ -301,9 +302,9 @@ describe('saving print artwork to the current deck', () => {
     const response = await submit(reviewed());
     expect(response.status).toBe(201);
     const saved = await response.json();
-    expect(saved).toMatchObject({ snapshot: { nickname: 'Print artwork' }, selectionKey: newKey, changed: true });
+    expect(saved).toMatchObject({ snapshot: { nickname: 'Print artwork' }, selectionKey: pinnedKey(newKey, selectedId), changed: true });
     expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [saved.snapshot.id]).deck_text).toBe(
-      '2 Lightning Bolt (plst) [M10-146] *F*\n1 Lightning Bolt (A25) [141]\n\n# Sideboard\n1 Lightning Bolt (M10) [146]',
+      `2 Lightning Bolt (plst) [M10-146] *F*\n# [scryfall:${selectedId}]\n1 Lightning Bolt (A25) [141]\n\n# Sideboard\n1 Lightning Bolt (M10) [146]`,
     );
     expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = 1').deck_text).toBe(original);
     expect(db.get('SELECT paper_snapshot_id FROM tracked_decks WHERE id = 1').paper_snapshot_id).toBe(1);
@@ -328,7 +329,7 @@ describe('saving print artwork to the current deck', () => {
     const response = await submit(body);
     expect(response.status).toBe(201);
     const { snapshot } = await response.json();
-    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text).toBe(`1 ${name} (inr) [24] *F*`);
+    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text).toBe(`1 ${name} (inr) [24] *F*\n# [scryfall:${printing}]`);
   });
 
   it('checks ownership and exact current version before starting the lookup', async () => {
@@ -375,17 +376,24 @@ describe('saving print artwork to the current deck', () => {
     const response = await submit(reviewed());
     expect(response.status).toBe(201);
     const { snapshot, selectionKey } = await response.json();
-    expect(selectionKey).toBe(printCardKey({ name: 'Lightning Bolt', setCode: 'plst', collectorNumber: '146★' }));
-    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text).toBe('1 Lightning Bolt (plst) [146★]');
+    expect(selectionKey).toBe(printCardKey({ name: 'Lightning Bolt', setCode: 'plst', collectorNumber: '146★', printingId: selectedId }));
+    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text).toBe(`1 Lightning Bolt (plst) [146★]\n# [scryfall:${selectedId}]`);
     expect((await preview()).cards).toEqual([expect.objectContaining({ setCode: 'plst', collectorNumber: '146★' })]);
   });
 
-  it('keeps the existing version when the selected printing is already present', async () => {
-    services.fetchCardImageUrls.mockImplementationOnce(async cards => lookup(cards, { setCode: 'm10', collectorNumber: '146' }));
-    const response = await submit(reviewed());
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ snapshot: { id: 1 }, selectionKey: oldKey, changed: false });
-    expect(db.all('SELECT id FROM deck_snapshots WHERE tracked_deck_id = 1')).toEqual([{ id: 1 }]);
+  it('pins a same-number variant and keeps that version when the exact choice is repeated', async () => {
+    const key = pinnedKey(oldKey, selectedId);
+    const resolve = () => services.fetchCardImageUrls.mockImplementationOnce(async cards => lookup(cards, { setCode: 'm10', collectorNumber: '146' }));
+    resolve();
+    const first = await submit(reviewed());
+    expect(first.status).toBe(201);
+    const { snapshot } = await first.json();
+    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text)
+      .toBe(`1 Lightning Bolt (m10) [146]\n# [scryfall:${selectedId}]`);
+    resolve();
+    const again = await submit({ ...reviewed(), selectionKey: key });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ snapshot: { id: snapshot.id }, selectionKey: key, changed: false });
   });
 
   it('pins the selected printing even if a foil-only row already resolves to it by name', async () => {
@@ -394,8 +402,8 @@ describe('saving print artwork to the current deck', () => {
     const response = await submit({ ...reviewed(), selectionKey: printCardKey({ name: 'Lightning Bolt' }) });
     expect(response.status).toBe(201);
     const { snapshot, selectionKey } = await response.json();
-    expect(selectionKey).toBe(newKey);
-    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text).toBe('1 Lightning Bolt (plst) [M10-146] *F*');
+    expect(selectionKey).toBe(pinnedKey(newKey, selectedId));
+    expect(db.get('SELECT deck_text FROM deck_snapshots WHERE id = ?', [snapshot.id]).deck_text).toBe(`1 Lightning Bolt (plst) [M10-146] *F*\n# [scryfall:${selectedId}]`);
   });
 
   const alternateKey = printCardKey({ name: 'Lightning Bolt', setCode: 'a25', collectorNumber: '141' });
@@ -427,13 +435,13 @@ describe('saving print artwork to the current deck', () => {
     expect(response.status).toBe(201);
     const saved = await response.json();
     expect(saved).toMatchObject({ changed: true, choices: [
-      { previousSelectionKey: oldKey, selectionKey: alternateKey, scryfallId: selectedId },
-      { previousSelectionKey: alternateKey, selectionKey: newKey, scryfallId: alternateId },
-      { previousSelectionKey: newKey, selectionKey: oldKey, scryfallId: thirdId },
+      { previousSelectionKey: oldKey, selectionKey: pinnedKey(alternateKey, selectedId), scryfallId: selectedId },
+      { previousSelectionKey: alternateKey, selectionKey: pinnedKey(newKey, alternateId), scryfallId: alternateId },
+      { previousSelectionKey: newKey, selectionKey: pinnedKey(oldKey, thirdId), scryfallId: thirdId },
     ] });
     expect(services.fetchCardImageUrls).toHaveBeenCalledTimes(1);
     expect(db.all('SELECT deck_text FROM deck_snapshots WHERE tracked_deck_id = 1 ORDER BY id').map(row => row.deck_text))
-      .toEqual([originalBulkText, '2 Lightning Bolt (a25) [141] *F*\n1 Lightning Bolt (plst) [M10-146]\n3 Lightning Bolt (m10) [146]']);
+      .toEqual([originalBulkText, `2 Lightning Bolt (a25) [141] *F*\n# [scryfall:${selectedId}]\n1 Lightning Bolt (plst) [M10-146]\n# [scryfall:${alternateId}]\n3 Lightning Bolt (m10) [146]\n# [scryfall:${thirdId}]`]);
     expect((await submit(body)).status).toBe(409);
     expect(db.get('SELECT count(*) AS count FROM deck_snapshots WHERE tracked_deck_id = 1').count).toBe(2);
   });

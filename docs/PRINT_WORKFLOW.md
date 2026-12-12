@@ -238,6 +238,11 @@ retaining quantities, card sections and finishes. If another edit saved a newer 
 while you were picking, review the current list before trying again. If snapshot retention
 removed the version used for comparison, choose another earlier version.
 
+An artwork choice made on an extra-only row follows those extra copies. A choice made
+on a deck-only row follows those deck copies. A row that already combines both applies
+the choice to both quantities shown in review. When you switch print scopes, the extra
+copies keep their choice and the newly loaded deck copies use their snapshot.
+
 Clear **Also save to this deck** for a batch-only choice. Standalone lists, older deck
 versions and cards added only to the print order use batch-only choices. **Use original
 art** clears a batch override. In a saved-MPC plan, explicitly overridden cards use
@@ -276,7 +281,7 @@ must reload before saving; there is no unconditional-write fallback. These check
 rewrite artwork frozen in existing plans, jobs or PDFs.
 
 Archidekt URL imports and newly added tracked copies use the Archidekt set and
-collector number. **Check for updates** and **Refresh all** also apply the current
+collector number and the exact Scryfall printing ID when available. A missing collector number can be recovered from that ID. An unverified printing stops refresh and identifies the affected card. Maybeboard and Considering cards are excluded before validating their finishes. **Check for updates** and **Refresh all** also apply the current
 Archidekt set, collector number and finish to matching saved copies. Background checks
 update retained copies when their printing or finish changes on Archidekt. The default Scryfall source resolves the exact printing, including
 paired DFC faces. An unavailable exact printing blocks preparation. A reviewed **Pick art**

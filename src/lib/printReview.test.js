@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { batchDetailRefresh, loadPrintCreationIntent, discardLegacyPrintListDrafts, clearResolvedPrintCreationIntent, printArtOverridesAfterSave, printReviewIndexes, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, printPacketBackCountLabel, printReviewReady, printReviewSummary, rejectedPrintCreation, waitingPrintArtifact } from './printReview';
+import { reviewedArtChoice, reviewedArtScopesMatch, artAfterSourceChange, batchDetailRefresh, loadPrintCreationIntent, discardLegacyPrintListDrafts, clearResolvedPrintCreationIntent, printArtOverridesAfterSave, printReviewIndexes, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, printPacketBackCountLabel, printReviewReady, printReviewSummary, rejectedPrintCreation, waitingPrintArtifact } from './printReview';
 import { DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, availablePrintFoilProfiles, availablePrintPaperChoices, loadDefaultPrintPaper, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, refeedSameShortEdge, selectAvailablePrintPaper } from './printPaper';
 import { manaPoolLink, shoppingText } from './manasync';
 
@@ -32,13 +32,33 @@ describe('physical artwork review', () => {
     const prior = { selectionKey: 'unchanged', scryfallId: 'other-art' };
     const original = '["lightning bolt","m10","146"]';
     const additionalText = '2 Lightning Bolt (M10) [146]';
-    const extra = { selectionKey: original, scryfallId: 'chosen-art' };
+    const extra = { selectionKey: 'extra:' + original, scryfallId: 'chosen-art' };
     const saved = { selectionKey: 'saved', scryfallId: 'chosen-art' };
     const choices = [{ ...saved, previousSelectionKey: original }];
     expect(printArtOverridesAfterSave([prior], choices, 'scryfall', additionalText)).toEqual([prior, extra]);
     expect(printArtOverridesAfterSave([prior], choices, 'saved-mpc', additionalText)).toEqual([prior, saved, extra]);
-    expect(printArtOverridesAfterSave([prior], [{ ...extra, previousSelectionKey: original }], 'saved-mpc', additionalText)).toEqual([prior, extra]);
+    const same = { ...extra, selectionKey: original };
+    expect(printArtOverridesAfterSave([prior], [{ ...same, previousSelectionKey: original }], 'saved-mpc', additionalText)).toEqual([prior, same]);
     expect(printArtOverridesAfterSave([prior], choices, 'scryfall', '')).toEqual([prior]);
+  });
+  it('keeps extra art only on surviving extras when the source or scope changes', () => {
+    const key = '["sol ring","c21","263"]';
+    const joint = { selectionKey: key, scryfallId: 'both' };
+    const extra = { selectionKey: 'extra:' + key, scryfallId: 'extra' };
+    const extraKeys = new Set([key]);
+    const source = { ...joint, baseOnly: true };
+    expect(artAfterSourceChange([source], extraKeys, new Set())).toEqual([]);
+    expect(reviewedArtScopesMatch([source, extra], [source, extra])).toBe(true);
+    expect(reviewedArtScopesMatch([source], [joint])).toBe(false);
+    expect(reviewedArtScopesMatch([extra], [])).toBe(false);
+    expect(reviewedArtChoice([source], { selectionKey: key, baseQuantity: 0, additionalQuantity: 1 })).toBeUndefined();
+    expect(artAfterSourceChange([joint], extraKeys, new Set())).toEqual([{ ...joint, selectionKey: extra.selectionKey }]);
+    for (const overrides of [[joint, extra], [extra, joint]]) {
+      expect(artAfterSourceChange(overrides, extraKeys, new Set())).toEqual([extra]);
+      expect(artAfterSourceChange(overrides, new Set(), new Set())).toEqual([]);
+    }
+    expect(reviewedArtChoice([joint, extra], { selectionKey: key, baseQuantity: 1, additionalQuantity: 0 })).toBe(joint);
+    expect(reviewedArtChoice([joint, extra], { selectionKey: key, baseQuantity: 0, additionalQuantity: 1 })).toBe(extra);
   });
   it('prioritizes the saved destinations and explicit batch-only choices when print rows share keys', () => {
     const oldKey = '["lightning bolt","m10","146"]';

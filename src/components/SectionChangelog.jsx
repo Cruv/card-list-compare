@@ -8,7 +8,7 @@ function CardGroup({ cards, changeType, cardMap }) {
   return cards.map((card) => {
     const selected = changeType === 'printing' ? {
       name: card.name, setCode: card.newSetCode,
-      collectorNumber: card.newCollectorNumber, isFoil: card.newIsFoil,
+      printingId: card.newPrintingId, collectorNumber: card.newCollectorNumber, isFoil: card.newIsFoil,
     } : card;
     const data = cardDataForEntry(cardMap, selected);
     const bareData = cardMap?.get(normalizedName(card.name));

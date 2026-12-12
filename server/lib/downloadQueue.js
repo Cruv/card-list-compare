@@ -204,6 +204,7 @@ async function executeJob(job) {
 
   // Parse deck text
   const parsed = parse(snap.deck_text);
+  if (parsed.problems.length) throw new Error(parsed.problems[0].reason);
   const cards = [];
   for (const [, entry] of parsed.mainboard) cards.push(entry);
   for (const [, entry] of parsed.sideboard) cards.push(entry);

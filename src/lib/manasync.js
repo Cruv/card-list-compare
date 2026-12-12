@@ -2,13 +2,14 @@ import { deckBridgeLines } from './deckBridgeLines.js';
 import { cardIdentityKey, normalizedName, normalizeCardName } from './cardIdentity.js';
 // Match the explicit ManaSync availability contract. realOwned includes incoming originals.
 function resolvedIdentity(card, cardMap) {
-  const exact = cardMap?.get(cardIdentityKey({ ...card, isFoil: card.finish === 'foil' }));
+  const exact = cardMap?.get(cardIdentityKey({ ...card, printingId: card.scryfallId, isFoil: card.finish === 'foil' }));
   const generic = cardMap?.get(normalizedName(card.name));
   const matches = card.setCode && card.collectorNumber
     && exact?.setCode?.toLowerCase() === card.setCode.toLowerCase()
     && String(exact?.collectorNumber).toLowerCase() === String(card.collectorNumber).toLowerCase();
   return { ...card, oracleId: exact?.oracleId || generic?.oracleId || null,
-    scryfallId: matches ? exact.scryfallId || null : null };
+    language: exact?.language || card.language,
+    scryfallId: card.scryfallId || (matches ? exact.scryfallId || null : null) };
 }
 export function deckBridgeCards(parsed,cardMap,deckText) {
   const lines = deckBridgeLines(deckText);
@@ -17,7 +18,7 @@ export function deckBridgeCards(parsed,cardMap,deckText) {
   const cards = [];
   for (const [section,entries] of [['mainboard',parsed.mainboard],['sideboard',parsed.sideboard]]) {
     for (const [key,entry] of entries || []) {
-      cards.push({key:`${section}:${key}`,quantity:entry.quantity,section,card:resolvedIdentity({name:entry.displayName,
+      cards.push({key:`${section}:${key}`,quantity:entry.quantity,section,card:resolvedIdentity({name:entry.displayName, scryfallId:entry.printingId,
         setCode:entry.setCode || '',collectorNumber:entry.collectorNumber || '',finish:entry.isFoil ? 'foil' : 'nonfoil',language:'en'},cardMap)});
     }
   }
@@ -35,10 +36,11 @@ export function printPlanBridgeCards(plan, cardMap) {
     quantity: entry.quantity,
     ...(/\bToken\b/.test(plan.resolvedCards?.[index]?.typeLine) ? { isToken: true } : {}),
     card: { ...resolvedIdentity({
-      name: entry.displayName, setCode: entry.setCode || '',
+      name: entry.displayName, scryfallId: entry.printingId, setCode: entry.setCode || '',
       collectorNumber: entry.collectorNumber || '',
       finish: entry.isFoil ? 'foil' : 'nonfoil', language: 'en',
     }, cardMap), ...(plan.resolvedCards?.[index] ? {
+      language: plan.resolvedCards[index].language || 'en',
       oracleId: plan.resolvedCards[index].oracleId || null,
       scryfallId: plan.resolvedCards[index].scryfallId || null,
     } : {}) },

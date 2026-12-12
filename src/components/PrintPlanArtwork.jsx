@@ -1,3 +1,4 @@
+import { reviewedArtChoice } from '../lib/printReview';
 import { useState } from 'react';
 
 function ArtworkFace({ cardName, face }) {
@@ -24,9 +25,9 @@ export default function PrintPlanArtwork({ plan, onRemove, excludedCards = [], d
     <ul className="print-review-cards">{(visibleIndexes ?? rows.map((_, index) => index)).map(index => {
       const card = rows[index], ownership = ownershipRows?.[index]?.ownership;
       const excluded = card.baseQuantity > 0 && excludedCards.includes(card.selectionKey);
-      const overridden = printingOverrides.find(item => item.selectionKey === card.selectionKey);
+      const overridden = reviewedArtChoice(printingOverrides, card);
       const splitCopies = overridden?.tokenBacks || overridden?.frontOnlyQuantity;
-      const staged = pendingArt.find(item => item.selectionKey === card.selectionKey);
+      const staged = reviewedArtChoice(pendingArt, card);
       return <li className={`print-review-card${excluded ? ' print-review-card--removed' : ''}`} key={`${index}:${card.selectionKey || card.displayName}`}>
         <div className="print-review-faces">{(card.faces || []).map(face => <ArtworkFace key={`${face.face}:${face.identifier || face.status}`} cardName={card.displayName} face={face} />)}</div>
         <div className="print-review-identity"><h4>{card.displayName}</h4>

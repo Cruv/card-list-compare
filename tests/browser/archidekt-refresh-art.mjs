@@ -35,12 +35,13 @@ function card(name, set, collector_number) {
     image_uris: { normal: image, png: image, art_crop: image }, prices: {}, lang: 'en', games: ['paper'] };
 }
 const [old, chosen, retained] = [card(ring, 'c21', '263'), card(ring, 'cmm', '410'), card(unchanged, 'c21', '234')];
+chosen.oracle_id = old.oracle_id;
 let providerCards = [old, retained], providerCover = cover(1);
 const provider = () => ({ name: 'Art fixture', customFeatured: providerCover, featured: cover(0),
   cards: providerCards.map(value => ({ quantity: 1, categories: [], modifier: 'Normal',
     card: { oracleCard: { name: value.name }, edition: { editioncode: value.set }, collectorNumber: value.collector_number } })) });
 const collection = identifiers => ({ data: [old, retained, chosen].filter(c => identifiers.some(entry =>
-  (!entry.set || entry.set === c.set) && (!entry.collector_number || entry.collector_number === c.collector_number)
+  (!entry.id || entry.id === c.id) && (!entry.set || entry.set === c.set) && (!entry.collector_number || entry.collector_number === c.collector_number)
     && (!entry.name || entry.name === c.name))) });
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
@@ -53,6 +54,7 @@ app.use(express.json());
 app.get('/api/auth/me', requireAuth, (_req, res) => res.json({ user }));
 app.use('/api/decks', (await import('../../server/routes/decks.js')).default);
 app.use('/api/decks', (await import('../../server/routes/snapshots.js')).default);
+app.get('/api/scryfall/cards/search', (_req, res) => res.json({ data: [old, chosen], has_more: false, total_cards: 2 }));
 app.post('/api/scryfall/cards/collection', (req, res) => res.json(collection(req.body.identifiers)));
 const capabilities = { canQueue: false, stationConfigured: false, paperSizes: ['letter'] };
 const generator = { available: true };
@@ -153,6 +155,68 @@ try {
   assert.equal(get('SELECT count(*) AS count FROM print_jobs').count, 0);
   await page.getByRole('button', { name: 'Review updated list', exact: true }).click();
   await page.locator(`a[href="${old.image_uris.normal}"]`).waitFor();
+  await page.getByRole('button', { name: 'Edit source list' }).click();
+  await scope.selectOption('changes');
+  await page.getByLabel('Compare from').selectOption(String(original.id));
+  async function readReview(label) {
+    const wait = page.waitForResponse(r => r.url().endsWith('/print-plan'));
+    await page.getByRole('button', { name: label, exact: true }).click();
+    const response = await wait;
+    assert.equal(response.status(), 200);
+    return (await response.json()).plan;
+  }
+  await readReview('Review print list');
+  await page.locator('.print-review-edit > summary').click();
+  await page.locator('.print-review-edit .print-add-cards > summary').click();
+  await page.getByLabel('Extra cards to print').fill('1 Sol Ring (C21) [263]');
+  await readReview('Review updated list');
+  await page.getByRole('button', { name: 'Pick art for Sol Ring' }).click();
+  await page.getByRole('button', { name: 'Choose art: cmm, 410' }).click();
+  const extraPlan = await readReview('Review updated list');
+  const printings = plan => plan.resolvedCards.filter(c => c.displayName === ring)
+    .map(c => [c.baseQuantity, c.additionalQuantity, c.scryfallId]);
+  assert.deepEqual(printings(extraPlan), [[0, 1, chosen.id]]);
+  await page.getByRole('button', { name: 'Edit source list' }).click();
+  await scope.selectOption('full');
+  const fullPlan = await readReview('Review print list');
+  assert.deepEqual(printings(fullPlan), [[1, 0, old.id], [0, 1, chosen.id]]);
+  const rows = page.locator('.print-review-card').filter({ has: page.getByRole('heading', { name: ring }) });
+  await rows.getByText('C21 263 · Scryfall art', { exact: true }).waitFor();
+  await rows.getByText('CMM 410 · Scryfall art · Custom selection', { exact: true }).waitFor();
+  // A deliberate pick on a combined review still covers both visible copies.
+  // Changing source afterward carries only the extra's share of that choice.
+  await rows.getByRole('button', { name: 'Use original art for Sol Ring' }).click();
+  const resetPlan = await readReview('Review updated list');
+  assert.deepEqual(printings(resetPlan), [[1, 1, old.id]]);
+  await page.getByRole('button', { name: 'Pick art for Sol Ring' }).click();
+  const saveToDeck = page.getByLabel('Also save to this deck');
+  if (await saveToDeck.count()) await saveToDeck.uncheck();
+  await page.getByRole('button', { name: 'Choose art: cmm, 410' }).click();
+  const jointPlan = await readReview('Review updated list');
+  assert.deepEqual(printings(jointPlan), [[1, 1, chosen.id]]);
+  await page.getByRole('button', { name: 'Edit source list' }).click();
+  await scope.selectOption('changes');
+  assert.deepEqual(printings(await readReview('Review print list')), printings(extraPlan));
+  await page.getByRole('button', { name: 'Edit source list' }).click();
+  await scope.selectOption('full');
+  assert.deepEqual(printings(await readReview('Review print list')), printings(fullPlan));
+  const submitting = page.waitForResponse(r => r.url().endsWith('/print-jobs') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Generate PDFs', exact: true }).click();
+  const submitted = await submitting;
+  assert.equal(submitted.status(), 200);
+  const job = (await submitted.json()).job;
+  const retried = await page.request.post(submitted.url(), {
+    data: submitted.request().postDataJSON(), headers: { Authorization: 'Bearer ' + auth },
+  });
+  assert.equal(retried.status(), 200);
+  const replay = await retried.json();
+  assert.equal(replay.job.id, job.id);
+  assert.equal(replay.isExisting, true);
+  const stored = get('SELECT plan_json, queue_requested FROM print_jobs WHERE id = ?', [job.id]);
+  assert.equal(stored.queue_requested, 0);
+  assert.deepEqual(printings(JSON.parse(stored.plan_json)), printings(fullPlan));
+  assert.equal(get('SELECT count(*) AS count FROM print_jobs').count, 1);
+  console.log('Chrome kept extra-only art on the extra through a Whole snapshot review, PDF-only creation and exact retry.');
   console.log('A stale Latest snapshot was rejected before job creation and re-review showed the new artwork.');
   console.log('Chrome verified refreshed cover and exact card artwork in the deck, Whole snapshot, Changes between snapshots and an explicitly older snapshot.');
 } finally {

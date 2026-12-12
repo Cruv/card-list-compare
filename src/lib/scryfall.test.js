@@ -199,3 +199,18 @@ describe('complete printing lookups', () => {
     expect((await fetchCardData(['Forest'])).get('forest').imageUri).toBe('https://img/forest.jpg');
   });
 });
+
+it('keeps two language scans separate from a legacy printing at the same locator', async () => {
+  const ids = ['ffff0000-0000-4000-a000-000000000001', 'ffff0000-0000-4000-a000-000000000002'];
+  const parsed = parse(ids.map(id => `1 Sol Ring (c21) [263]\n# [scryfall:${id}]`).concat('1 Sol Ring (c21) [263]').join('\n'));
+  const shared = { name: 'Sol Ring', set: 'c21', collector_number: '263', type_line: 'Artifact' };
+  global.fetch.mockImplementation(async (_url, options) => ({ ok: true, json: async () => ({
+    data: JSON.parse(options.body).identifiers.map(({ id }) => ({ ...shared, id: id || 'legacy', image_uris: { normal: id || 'legacy' } })).reverse(),
+  }) }));
+  const identifiers = collectDeckIdentifiers(parsed);
+  for (let i = 0; i < 2; i++) {
+    const data = await fetchCardData(identifiers);
+    expect([...parsed.mainboard.values()].map(card => cardDataForEntry(data, card).imageUri)).toEqual([...ids, 'legacy']);
+  }
+  expect(global.fetch).toHaveBeenCalledTimes(3);
+});

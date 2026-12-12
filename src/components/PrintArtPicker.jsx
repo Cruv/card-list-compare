@@ -53,7 +53,7 @@ function Picker({ card, currentScryfallId, onChoose, onClose, canSaveToDeck = fa
           const current = choice.id === currentScryfallId;
           const scopeChanged = stagedSaveToDeck !== undefined && stagedSaveToDeck !== saveChoice;
           const canChooseCurrent = current && (scopeChanged || (stagedSaveToDeck === undefined
-            && saveChoice && printCardKey({ ...choice, displayName: card.displayName }) !== card.selectionKey));
+            && saveChoice && printCardKey({ ...choice, printingId: choice.id, displayName: card.displayName }) !== card.selectionKey));
           const action = current && !canChooseCurrent ? stagedSaveToDeck === undefined ? 'Current art' : 'Selected art' : 'Use this art';
           return <li key={choice.id}>
             <div className="print-art-picker-faces">{choice.faces.map(face => <Face key={face.face} face={face} />)}</div>

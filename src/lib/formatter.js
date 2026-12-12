@@ -393,7 +393,7 @@ export function formatArchidektCSV(text, commanders = []) {
         '',                              // color
         '',                              // cmc
         '',                              // rarity
-        '',                              // scryfall ID
+        entry.printingId || '',          // scryfall ID
         '',                              // types
         '',                              // price
         'not owned',                     // collection status

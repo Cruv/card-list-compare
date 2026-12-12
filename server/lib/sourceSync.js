@@ -3,10 +3,11 @@ import { latestSnapshot, structuredCards, textHash } from './structuredSnapshots
 import { fetchDeck } from './archidekt.js';
 import { archidektCoverUrl, archidektToText, formatDeckCardLine } from './deckToText.js';
 import { archidektLineupKey, reconcileArchidektPrintings } from './archidektLineup.js';
-import { enrichDeckText } from './enrichDeckText.js';
+import { isArchidektExcluded, normalizePrintingId } from '../../src/lib/cardIdentity.js';
+import { incompleteArchidektPrinting, resolveArchidektPrintings } from '../../src/lib/archidektPrintings.js';
 import { pruneSnapshots } from './pruneSnapshots.js';
 import { matchesPrintedCard } from '../../src/lib/printingMetadata.js';
-import { parse, sectionedLines } from '../../src/lib/parser.js';
+import { deckLineWithPrinting, inspectDeckImport, parse, sectionedLines } from '../../src/lib/parser.js';
 import { COMMANDER_HEADER, MAINBOARD_HEADER, SIDEBOARD_HEADER, MAYBEBOARD_HEADER,
   ABOUT_HEADER, COMMENT_LINE, COMMENT_PREFIX, PRINTING_BRACKET_BODY } from '../../src/lib/constants.js';
 import { trackedDeckSourceLink, sourceTrackingState, recordSourceTrackingStatus, sourceFailureMessage } from './deckSources.js';
@@ -31,13 +32,16 @@ export function sourceTextKey(text) {
     effectiveSections.set(index, section === 'main' ? 'mainboard' : section);
   }
   const counts = new Map();
+  const printingComments = new Set();
   for (const card of cards) {
-    const key = JSON.stringify([normalize(card.name), card.section, effectiveSections.get(card.lineNumber - 1), card.setCode.toLowerCase(), card.collectorNumber, card.finish]);
+    const index = card.lineNumber - 1;
+    if (card.scryfallId && deckLineWithPrinting(lines, index) !== lines[index]) printingComments.add(index + 1);
+    const key = JSON.stringify([normalize(card.name), card.section, effectiveSections.get(card.lineNumber - 1), card.setCode.toLowerCase(), card.collectorNumber, card.finish, card.scryfallId]);
     counts.set(key, (counts.get(key) || 0) + card.quantity);
   }
   const notes = unresolvedLines.map(line => normalize(line.rawLine));
-  for (const line of lines) {
-    if (!COMMENT_LINE.test(line)) continue;
+  for (const [index, line] of lines.entries()) {
+    if (!COMMENT_LINE.test(line) || printingComments.has(index)) continue;
     const label = line.replace(COMMENT_PREFIX, '');
     if (![COMMANDER_HEADER, MAINBOARD_HEADER, SIDEBOARD_HEADER, MAYBEBOARD_HEADER, ABOUT_HEADER].some(pattern => pattern.test(label))) notes.push(normalize(line));
   }
@@ -113,6 +117,7 @@ export function observeSource(userId, deckId, { rawText, text, name, commanders 
     let changed, acknowledge;
     let updateCommanders = true;
     if (isArchidekt) {
+      if (!sameSource) checkMissingPrintingIds(previous?.base_raw_text ?? current?.deck_text, rawText);
       const lineup = archidektLineupKey(rawText);
       const sourceRosterChanged = previous?.base_raw_text == null || (!sameSource && archidektLineupKey(previous.base_raw_text) !== lineup);
       const replaceRoster = sourceRosterChanged && (!current || archidektLineupKey(current.deck_text) !== lineup);
@@ -156,26 +161,57 @@ export function observeSource(userId, deckId, { rawText, text, name, commanders 
   });
 }
 
-// Metadata enrichment must never rewrite a printing or finish explicitly
-// reported by Archidekt. Fall back to the exact provider list if enrichment
-// would change a source printing.
-export function preservesSourceIdentity(rawText, enrichedText) {
-  const originals = structuredCards(rawText).cards.sort((a, b) =>
-    Number(!!b.setCode) + Number(!!b.collectorNumber) - Number(!!a.setCode) - Number(!!a.collectorNumber));
-  const enriched = structuredCards(enrichedText).cards.map(card => ({ ...card, remaining: card.quantity }));
-  for (const card of originals) {
-    let remaining = card.quantity;
-    for (const candidate of enriched) {
-      if (normalize(candidate.name) !== normalize(card.name) || candidate.section !== card.section || candidate.finish !== card.finish ||
-          (card.setCode && candidate.setCode.toLowerCase() !== card.setCode.toLowerCase()) ||
-          (card.collectorNumber && candidate.collectorNumber !== card.collectorNumber)) continue;
-      const matched = Math.min(remaining, candidate.remaining);
-      candidate.remaining -= matched;
-      remaining -= matched;
+const invalidSource = () => fail(502, 'invalid_source_response', 'Archidekt returned an incomplete deck. Your current deck is preserved.');
+// A legacy row with only set/collector is valid until the source drops an ID
+// we previously knew for one of those copies. Account for duplicate rows first.
+function checkMissingPrintingIds(previous, current) {
+  if (!previous || !/scryfall/i.test(previous)) return;
+  const incoming = inspectDeckImport(current).accepted;
+  if (incoming.every(card => card.printingId)) return;
+  const byLocator = new Map();
+  for (const [cards, sign] of [[inspectDeckImport(previous).accepted, -1], [incoming, 1]]) {
+    for (const card of cards) {
+      const key = JSON.stringify([normalize(card.displayName), card.setCode.toLowerCase(), card.collectorNumber.toLowerCase()]);
+      if (!byLocator.has(key)) byLocator.set(key, { name: card.displayName, counts: new Map() });
+      const { counts } = byLocator.get(key);
+      const id = card.printingId || null;
+      counts.set(id, (counts.get(id) || 0) + sign * card.quantity);
     }
-    if (remaining !== 0) return false;
   }
-  return enriched.every(card => card.remaining === 0);
+  for (const { name, counts } of byLocator.values()) {
+    if (counts.get(null) > 0 && [...counts].some(([id, delta]) => id && delta < 0)) {
+      const error = incompleteArchidektPrinting(name);
+      fail(502, error.code, error.message);
+    }
+  }
+}
+
+async function readArchidektSource(data) {
+  if (!Array.isArray(data?.cards)) invalidSource();
+  const included = data.cards.filter(entry => !isArchidektExcluded(entry));
+  for (const entry of included) {
+    const card = entry?.card;
+    const name = card?.oracleCard?.name || card?.name;
+    const set = card?.edition?.editioncode ?? '';
+    const collector = card?.collectorNumber ?? '';
+    const printingId = normalizePrintingId(card?.uid);
+    const modifier = entry?.modifier || 'Normal';
+    if (/etched/i.test(modifier)) fail(502, 'unsupported_finish', 'Unsupported etched source finish');
+    if (typeof name !== 'string' || !name.trim() || /[\r\n]/.test(name) ||
+        !Number.isSafeInteger(entry.quantity) || entry.quantity <= 0 || entry.quantity > 1000000 ||
+        typeof set !== 'string' || (set && !/^[a-z0-9]+$/i.test(set)) ||
+        typeof collector !== 'string' || (collector && !PRINTING_BRACKET_BODY.test(collector)) ||
+        !['Normal', 'Foil'].includes(modifier)) invalidSource();
+    // Reject names or fields that already change meaning under the deck-text grammar.
+    if (!matchesPrintedCard(formatDeckCardLine(entry.quantity, name, set, set ? collector : '', modifier === 'Foil', printingId),
+      { quantity: entry.quantity, displayName: name, setCode: set, collectorNumber: set ? collector : '', isFoil: modifier === 'Foil', printingId })) invalidSource();
+  }
+  const cards = await resolveArchidektPrintings(included).catch(error => {
+    if (error.code === 'incomplete_source_printing') fail(502, error.code, error.message);
+    throw error;
+  });
+  const { text, commanders } = archidektToText({ cards });
+  return { rawText: text, commanders, name: data.name, sourceCoverUrl: archidektCoverUrl(data) };
 }
 
 // sql.js has one writer process. Serializing the entire fetch per deck also
@@ -188,37 +224,13 @@ export function refreshArchidektDeck(userId, deckId, { preferSourcePrintings = f
     const deck = ownedDeck(userId, deckId);
     let observation;
     if (deck.source_type === 'archidekt') {
-      const data = await fetchDeck(deck.archidekt_deck_id);
-      if (Array.isArray(data?.cards) && data.cards.some(entry => /etched/i.test(entry?.modifier || ''))) {
-        const error = new Error('Unsupported etched source finish'); error.code = 'unsupported_finish'; throw error;
-      }
-      if (!data || !Array.isArray(data.cards) || data.cards.some(entry => {
-        const name = entry?.card?.oracleCard?.name || entry?.card?.name;
-        const set = entry?.card?.edition?.editioncode || '';
-        const collector = entry?.card?.collectorNumber || '';
-        return !entry || !Number.isSafeInteger(entry.quantity) || entry.quantity <= 0 || entry.quantity > 1000000 ||
-          typeof name !== 'string' || !name.trim() || /[\r\n]/.test(name) ||
-          (set && (typeof set !== 'string' || !/^[a-z0-9]+$/i.test(set))) ||
-          (collector && (typeof collector !== 'string' || !set || !PRINTING_BRACKET_BODY.test(collector))) ||
-          !['Normal', 'Foil'].includes(entry.modifier || 'Normal') ||
-          !matchesPrintedCard(formatDeckCardLine(entry.quantity, name, set, collector, entry.modifier === 'Foil'),
-            { quantity: entry.quantity, displayName: name, setCode: set, collectorNumber: collector, isFoil: entry.modifier === 'Foil' });
-      })) fail(502, 'invalid_source_response', 'Archidekt returned an incomplete deck. Your current deck is preserved.');
-      const { text, commanders } = archidektToText(data);
-      observation = { rawText: text, commanders, name: data.name, sourceCoverUrl: archidektCoverUrl(data) };
+      observation = await readArchidektSource(await fetchDeck(deck.archidekt_deck_id));
     } else {
       const link = trackedDeckSourceLink(deck);
       if (!link || link.provider !== deck.source_type) fail(409, 'source_identity_conflict');
       observation = await fetchTrackedProviderSource(link);
     }
-    const { rawText } = observation;
-    const baseline = sourceRow(deckId)?.base_text ?? latestSnapshot(deckId)?.deck_text ?? null;
-    let text = rawText;
-    try {
-      const enriched = deck.source_type === 'archidekt' ? await enrichDeckText(rawText, baseline) : rawText;
-      if (preservesSourceIdentity(rawText, enriched)) text = enriched;
-    } catch { /* preserve the fetched text */ }
-    const result = observeSource(userId, deckId, { ...observation, text, preferSourcePrintings });
+    const result = observeSource(userId, deckId, { ...observation, text: observation.rawText, preferSourcePrintings });
     recordSourceTrackingStatus(userId, deckId, 'tracked', result.pendingReview ? 'Provider changes are waiting for source review. Your current deck is preserved.' : 'CLC is tracking this provider source.');
     return { ...result, sourceSync: sourceSyncState(userId, deckId) };
     } catch (error) {

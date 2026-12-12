@@ -92,7 +92,7 @@ async function printDraftPaste() {
         capabilities: { stationConfigured: false, printPresets: [] }, generator: { available: true },
       } });
       if (url.pathname === '/api/archidekt/decks/42/') return route.fulfill({ json: {
-        cards: [{ quantity: 2, card: { oracleCard: { name: 'Forest' } } }],
+        cards: [{ quantity: 2, card: { oracleCard: { name: 'Forest' }, edition: { editioncode: 'm21' }, collectorNumber: '273' } }],
       } });
       if (url.pathname.startsWith('/api/')) return route.fulfill({ json: {} });
       return route.continue();

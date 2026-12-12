@@ -1,5 +1,5 @@
 import { appendCsvCards, parse } from './parser.js';
-import { printCardKey } from './printSelection.js';
+import { extraArtKey, extraArtSourceKey, printCardKey } from './printSelection.js';
 
 export function printTokenSourceCards(text, includeSideboard) {
   return tokenCardsOnBoards(parse(text), includeSideboard);
@@ -34,7 +34,10 @@ export function extraCardEdit(oldText, newText, includeSideboard) {
 /** Drop selections from deleted extras while keeping each surviving source copy's faces. */
 export function reconcileExtraCardSelections(sourceText, edit, selections) {
   const sourceKeys = new Set(printTokenSourceCards(sourceText, true).map(printCardKey));
-  const keep = key => !edit.oldCopies.has(key) || edit.newCopies.has(key) || sourceKeys.has(key);
+  const keep = key => {
+    const extraKey = extraArtSourceKey(key);
+    return extraKey === null ? !edit.oldCopies.has(key) || edit.newCopies.has(key) || sourceKeys.has(key) : edit.newCopies.has(extraKey);
+  };
   const printingOverrides = selections.printingOverrides.filter(item => keep(item.selectionKey)).map(item => {
     let removed = (edit.oldIncluded.get(item.selectionKey) || 0) - (edit.newIncluded.get(item.selectionKey) || 0);
     if (removed <= 0 || (!item.tokenBacks && !item.frontOnlyQuantity)) return item;
@@ -88,9 +91,13 @@ export function addPrintTokens(text, choices, overrides, pendingArt = [], { doub
     const key = printCardKey(token);
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 250) throw new Error('Choose 1 to 250 copies of each token.');
     const previous = selected.get(key);
-    if ((previous && previous.scryfallId !== token.id) || (staged.has(key) && staged.get(key) !== token.id)) {
+    const extraKey = extraArtKey(key);
+    const extraChoice = selected.get(extraKey);
+    if ((extraChoice && extraChoice.scryfallId !== token.id) || (staged.has(extraKey) && staged.get(extraKey) !== token.id)
+      || (previous && previous.scryfallId !== token.id) || (staged.has(key) && staged.get(key) !== token.id)) {
       throw new Error(`A different printing is staged for ${token.name}. Review that artwork choice before adding this printing.`);
     }
+    selected.delete(extraKey);
     const next = { ...previous, selectionKey: key, scryfallId: token.id };
     if (pairs) {
       // Native backs belong to every existing copy. Count just the new copies
@@ -116,6 +123,7 @@ export function addPrintTokens(text, choices, overrides, pendingArt = [], { doub
     } else if (doubleSided !== undefined) {
       next.tokenSides = doubleSided ? 'both' : 'front';
     }
+    if (next.tokenSides) delete next.baseOnly;
     selected.set(key, next);
     lines.push(`${quantity} ${token.name} (${token.setCode}) [${token.collectorNumber}]`);
   }

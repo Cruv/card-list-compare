@@ -1,3 +1,4 @@
+import { printingAnnotation } from './cardIdentity.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { _moxfieldToText, _archidektToText, _deckcheckToText, _tcgPlayerToText, detectSite, fetchDeckFromUrl } from './fetcher.js';
 
@@ -214,6 +215,29 @@ describe('moxfieldToText()', () => {
 });
 
 // ── Archidekt metadata stats ─────────────────────────────────
+
+describe('Archidekt URL import', () => {
+  it('checks the localized printing, recovers its collector and reports skipped etched rows in the preview', async () => {
+    const id = '977c51ab-fbc3-4b90-abbd-9e5e648b345b';
+    const cards = [
+      { quantity: 1, language: 'Japanese', card: { uid: id, oracleCard: { name: 'Sol Ring', lang: 'en' }, edition: { editioncode: 'CMM' } } },
+      { quantity: 1, modifier: 'Etched', card: { name: 'Island' } },
+      { quantity: 1, categories: ['Maybeboard'], card: { name: 'Opt' } },
+    ];
+    const exact = { id, set: 'cmm', collector_number: '410', name: 'Sol Ring' };
+    const url = 'https://archidekt.com/decks/123';
+    const lookup = vi.spyOn(globalThis, 'fetch');
+    try {
+      lookup.mockResolvedValueOnce(Response.json({ cards })).mockResolvedValueOnce(Response.json({ data: [{ ...exact, lang: 'en' }] }));
+      await expect(fetchDeckFromUrl(url, { review: true })).rejects.toThrow('Sol Ring');
+      lookup.mockResolvedValueOnce(Response.json({ cards })).mockResolvedValueOnce(Response.json({ data: [{ ...exact, lang: 'ja' }] }));
+      const result = await fetchDeckFromUrl(url, { review: true });
+      expect(result.text).toBe(`1 Sol Ring (CMM) [410]${printingAnnotation(id)}`);
+      expect(result.skipped.map(row => row.reason)).toEqual(['Unsupported finish (Etched)', 'Maybeboard']);
+      expect(JSON.parse(lookup.mock.lastCall[1].body)).toEqual({ identifiers: [{ id }] });
+    } finally { lookup.mockRestore(); }
+  });
+});
 
 describe('archidektToText() stats', () => {
   it('reports metadata coverage', () => {

@@ -14,15 +14,22 @@ export function archidektLineupKey(text) {
 
 function copySlot(row) {
   const name = normalizeCardName(row.displayName);
-  return { row, name, printing: cardIdentityKey({ ...row, displayName: name }), remaining: row.quantity, matches: [] };
+  const printing = cardIdentityKey({ ...row, displayName: name });
+  const locator = row.setCode && row.collectorNumber
+    ? cardIdentityKey({ ...row, displayName: name, printingId: undefined }) : null;
+  return { row, name, printing, locator, remaining: row.quantity, matches: [] };
 }
 
 function copySlots(text) {
   return inspectDeckImport(text).accepted.map(copySlot);
 }
 
-// Reserve exact continuing printings for all rows before distributing remaining
-// copies by name. Within each pass, keep copies in their board ahead of moves.
+function matchesLegacyLocator(a, b) {
+  return !!a.locator && a.locator === b.locator && Boolean(a.row.printingId) !== Boolean(b.row.printingId);
+}
+
+// Reserve exact printings first, then pair pre-UUID copies by set, collector
+// and finish. Only the remaining copies can be distributed by name.
 function matchCopies(requests, available, compatible = () => true) {
   const byName = new Map();
   const boardBalance = new Map();
@@ -40,12 +47,12 @@ function matchCopies(requests, available, compatible = () => true) {
   // changes the two printings in place. Cross-board matches would undo it.
   const canMove = new Set([...boardBalance].filter(([, counts]) =>
     Object.values(counts).some(value => value !== 0)).map(([name]) => name));
-  for (const exact of [true, false]) {
+  for (const matches of [(a, b) => a.printing === b.printing, matchesLegacyLocator, () => true]) {
     for (const sameBoard of [true, false]) {
       for (const request of requests) {
         if (!request.remaining) continue;
         for (const copy of byName.get(request.name) ?? []) {
-          if (!copy.remaining || (exact && copy.printing !== request.printing) ||
+          if (!copy.remaining || !matches(copy, request) ||
               ((sameBoard || !canMove.has(request.name)) && copy.row.section !== request.row.section) || !compatible(request.row, copy.row)) continue;
           const quantity = Math.min(request.remaining, copy.remaining);
           request.matches.push({ copy, quantity });
@@ -64,7 +71,7 @@ function sourceSlots(rawText, enrichedText) {
   const specificFirst = [...raw].sort((a, b) => Number(!!b.row.setCode) - Number(!!a.row.setCode));
   matchCopies(specificFirst, copySlots(enrichedText), (a, b) => a.section === b.section && a.isFoil === b.isFoil &&
     (!a.setCode || a.setCode.toLowerCase() === b.setCode.toLowerCase()) &&
-    (!a.collectorNumber || a.collectorNumber === b.collectorNumber));
+    (!a.collectorNumber || a.collectorNumber === b.collectorNumber) && (!a.printingId || a.printingId === b.printingId));
   return raw.flatMap(slot => [
     ...slot.matches.map(({ copy, quantity }) => ({ ...slot, enriched: copy.row, matches: [], remaining: quantity })),
     ...(slot.remaining ? [{ ...slot, matches: [] }] : []),
@@ -107,8 +114,12 @@ export function reconcileArchidektPrintings(currentText, rawText, enrichedText, 
       // unchanged. An explicit refresh takes the provider's specified fields.
       const changedUpstream = match.priorPrinting != null ? match.priorPrinting !== slot.printing
         : sourceRosterChanged && previousText != null;
-      if (!preferSourcePrintings && !changedUpstream) printing = saved.row;
-      else if (!source.collectorNumber && (!source.setCode || source.setCode.toLowerCase() === saved.row.setCode.toLowerCase())) {
+      // The first UUID-aware observation can pin an unchanged source copy.
+      // Keep a deliberate local override when the ID is all the source added.
+      const learnedId = match.priorPrinting && source.printingId && matchesLegacyLocator(match, slot);
+      const keepOverride = learnedId && saved.printing !== match.priorPrinting;
+      if (!preferSourcePrintings && (!changedUpstream || keepOverride)) printing = saved.row;
+      else if (!source.printingId && !source.collectorNumber && (!source.setCode || source.setCode.toLowerCase() === saved.row.setCode.toLowerCase())) {
         printing = { ...saved.row, isFoil: source.isFoil };
       }
     }
@@ -144,7 +155,7 @@ export function reconcileArchidektPrintings(currentText, rawText, enrichedText, 
     return rewriteDeckPrintingRows(currentText, replacements);
   }
   const lines = section => [...section.values()].map(card => {
-    const line = formatDeckCardLine(card.quantity, card.displayName, card.setCode, card.collectorNumber, card.isFoil);
+    const line = formatDeckCardLine(card.quantity, card.displayName, card.setCode, card.collectorNumber, card.isFoil, card.printingId);
     if (!matchesPrintedCard(line, card)) {
       throw new Error(`Check the saved name, set and collector number for ${card.displayName} before refreshing. The current version was preserved.`);
     }

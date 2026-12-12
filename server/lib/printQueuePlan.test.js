@@ -44,6 +44,21 @@ describe('physical print copy planning', () => {
     expect(planPhysicalCopies('1 Malakir Rebirth // Malakir Mire (ZNR) [111]', '1 Malakir Rebirth (ZNR) [111]')).toEqual([]);
     expect(planPhysicalCopies('1 Sol Ring (C21) [263]', '1 Sol Ring')).toEqual([]);
   });
+  it('reserves exact UUIDs and consumes historical locators once without replacing a known different variant', () => {
+    const row = '1 Sol Ring (c21) [263]';
+    const pin = id => `${row}\n# [scryfall:${id}]`;
+    const a = 'a1111111-1111-4111-8111-111111111111';
+    const b = 'b2222222-2222-4222-8222-222222222222';
+    expect(planPhysicalCopies(pin(a), row)).toEqual([]);
+    expect(planPhysicalCopies(row, pin(a))).toEqual([]);
+    expect(planPhysicalCopies(pin(a), pin(b))).toMatchObject([{ printingId: a, quantity: 1 }]);
+    expect(planPhysicalCopies(pin(a), pin(b), { replacePrintings: false })).toEqual([]);
+    expect(planPhysicalCopies('1 Sol Ring [scryfall:' + a + ']', pin(a))).toEqual([]);
+    for (const mixed of [[row, pin(a)], [pin(a), row]]) {
+      expect(planPhysicalCopies(mixed.join('\n'), row)).toMatchObject([{ printingId: a, quantity: 1 }]);
+      expect(planPhysicalCopies(mixed.join('\n'), [row, pin(b)].join('\n'))).toMatchObject([{ printingId: a, quantity: 1 }]);
+    }
+  });
   it('aggregates multiple finish lines and rejects more than 250 planned copies', () => {
     expect(planPhysicalCopies('2 Sol Ring (C21) [263]\n1 Sol Ring (C21) [263] *F*'))
       .toEqual([expect.objectContaining({ quantity: 3, isFoil: false })]);
@@ -58,6 +73,12 @@ describe('physical print copy planning', () => {
     expect(() => planPhysicalCopies('1 Island\nSideboard\n' + etched, '', { includeSideboard: true })).toThrow(/Target list line 3.*etched/);
     expect(planPhysicalCopies('1 Island\nMaybeboard\n' + etched)).toHaveLength(1);
   });
+  it.each(['1 Sol Ring (CMM) [396]\n# [scryfall:bad]\n1 Island', 'Name,Quantity,Scryfall ID\nIsland,1,\nSol Ring,1,bad'])(
+    'rejects a malformed printing before preparing any physical copies', async text => {
+      expect(() => planPhysicalCopies(text)).toThrow(/Target list line \d+.*Scryfall printing ID/);
+      expect(() => planPhysicalCopies('1 Island', text)).toThrow(/Baseline list line \d+.*Scryfall printing ID/);
+      await expect(buildPrintPlan(9, null, { mode: 'adhoc', cardText: text })).rejects.toThrow(/Print-list line \d+.*Scryfall printing ID/);
+    });
 
 });
 
@@ -138,8 +159,34 @@ describe('resolved artwork review', () => {
     const removed = await buildPrintPlan(1, 1, { ...options, excludedCards: [selectionKey] });
     expect(removed.resolvedCards[1]).toMatchObject({ quantity: 2, baseQuantity: 0, additionalQuantity: 2, requestedScryfallId: selectedId });
   });
+  it('scopes an extra-only pick to the added copy across Changes, Whole and a repeated preview', async () => {
+    const key = printCardKey({ name: 'Sol Ring', set: 'c21', collector_number: '263' });
+    const extraKey = 'extra:' + key;
+    const extraId = 'a1111111-1111-4111-8111-111111111111';
+    const baseId = 'b2222222-2222-4222-8222-222222222222';
+    baseline.deck_text = '1 Sol Ring (C21) [263]';
+    target.deck_text = baseline.deck_text + '\n1 Lightning Bolt';
+    const options = { additionalCardText: baseline.deck_text, printingOverrides: [{ selectionKey: extraKey, scryfallId: extraId }] };
+    fetchCardImageUrls.mockImplementation(async cards => cards.map(card => ({ ...resolved(card), scryfallId: card.requestedScryfallId ?? baseId })));
+    const rows = plan => plan.resolvedCards.filter(card => card.displayName === 'Sol Ring')
+      .map(card => [card.baseQuantity, card.additionalQuantity, card.scryfallId, card.selectionKey]);
+    const changes = await buildPrintPlan(1, 1, { ...options, mode: 'changes', baselineSnapshotId: 1 });
+    expect(rows(changes)).toEqual([[0, 1, extraId, extraKey]]);
+    const full = await buildPrintPlan(1, 1, { ...options, mode: 'full' });
+    expect(rows(full)).toEqual([[1, 0, baseId, key], [0, 1, extraId, extraKey]]);
+    const changedSource = { selectionKey: key, baseOnly: true, scryfallId: extraId };
+    const basePick = await buildPrintPlan(1, 1, { ...options, mode: 'full', printingOverrides: [changedSource] });
+    expect(rows(basePick)).toEqual([[1, 0, extraId, key], [0, 1, baseId, extraKey]]);
+    expect(full.readyToGenerate).toBe(true);
+    expect((await buildPrintPlan(1, 1, { ...options, mode: 'full' })).planHash).toBe(full.planHash);
+    expect(rows(await buildPrintPlan(1, 1, { ...options, excludedCards: [key] }))).toEqual([[0, 1, extraId, extraKey]]);
+    expect(rows(await buildPrintPlan(1, 1, { ...options, additionalCardText: '' }))).toEqual([[1, 0, baseId, key]]);
+  });
   it.each([
     'invalid', Array(251).fill({}), [null], [{ selectionKey: 'invalid', scryfallId: 'a1111111-1111-4111-8111-111111111111' }],
+    [{ selectionKey: 'extra:["sol ring","c21","263"]', scryfallId: 'a1111111-1111-4111-8111-111111111111', tokenSides: 'front' }],
+    [{ selectionKey: 'extra:["sol ring","c21","263"]', scryfallId: 'a1111111-1111-4111-8111-111111111111', baseOnly: true }],
+    [{ selectionKey: '["sol ring","",""]', scryfallId: 'a1111111-1111-4111-8111-111111111111', baseOnly: 'yes' }],
     [{ selectionKey: '["sol ring","",""]', scryfallId: 'not-an-id' }],
     [{ selectionKey: '["sol ring","",""]', scryfallId: 'a1111111-1111-4111-8111-111111111111' }, { selectionKey: '["sol ring","",""]', scryfallId: 'b2222222-2222-4222-8222-222222222222' }],
   ])('rejects invalid or duplicate per-card printing choices before lookup: %j', async printingOverrides => {

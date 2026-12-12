@@ -79,3 +79,11 @@ describe('server Scryfall keying (audit H7)', () => {
     expect(map.get('nazgul')).toBeUndefined(); // never name-keyed
   });
 });
+
+it('prices localized copies independently at the same set and collector number', async () => {
+  const ids = ['ffff0000-0000-4000-a000-000000000001', 'ffff0000-0000-4000-a000-000000000002'];
+  mockScryfall(ids.map((id, i) => ({ name: 'Sol Ring', id, set: 'c21', collector_number: '263', prices: { usd: String(4 + i) } })).reverse());
+  const prices = await fetchSpecificPrintingPrices(ids.map(printingId => ({ name: 'Sol Ring', set: 'c21', collectorNumber: '263', printingId })));
+  expect(sentIdentifiers()).toEqual(ids.map(id => ({ id })));
+  expect(ids.map(id => prices.get(`c21|263|${id}`).priceUsd)).toEqual([4, 5]);
+});

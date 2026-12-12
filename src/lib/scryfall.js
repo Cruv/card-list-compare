@@ -18,7 +18,7 @@ import { cardIdentityKey, normalizedName, normalizeCardName } from './cardIdenti
 const SCRYFALL_BATCH_SIZE = 75;
 const CACHE_TTL = 30 * 60 * 1000; // 30 minutes
 // Covers need separate illustration crops; old printing images remain unchanged.
-const STORAGE_KEY = 'clc-scryfall-cache-v4';
+const STORAGE_KEY = 'clc-scryfall-cache-v5';
 const STORAGE_WRITE_DEBOUNCE = 2000; // ms — batch writes to sessionStorage
 const STORAGE_MAX_ENTRIES = 2000; // cap to ~400KB in sessionStorage
 
@@ -164,16 +164,20 @@ function lookupName(name) {
 }
 
 export function matchesIdentifier(card, identifier, requestedName) {
+  if (identifier.id && identifier.id !== card.id) return false;
   if (identifier.set && card.set?.toLowerCase() !== identifier.set.toLowerCase()) return false;
   if (identifier.collector_number && String(card.collector_number).toLowerCase() !== String(identifier.collector_number).toLowerCase()) return false;
   // A mistyped set/collector must not display a different card's art or price.
-  return normalizeCardName(lookupName(card.name)) === normalizeCardName(lookupName(requestedName));
+  const names = identifier.id ? [card.name, card.printed_name, ...(card.card_faces || []).flatMap(face => [face.name, face.printed_name])] : [card.name];
+  const requested = lookupName(requestedName);
+  return names.some(name => name && (lookupName(name) === requested || (!requested.includes('//') && normalizeCardName(lookupName(name)) === requested)));
 }
 
 function extractCardData(card) {
   return {
     scryfallId: card.id || null,
     oracleId: card.oracle_id || null,
+    language: card.lang || null,
     setCode: card.set || '',
     collectorNumber: card.collector_number || '',
     type: primaryType(card.type_line),
@@ -193,16 +197,17 @@ async function requestCards(entries) {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifiers }),
   });
-  if (!res.ok) return [];
+  if (!res.ok) return { data: [] };
   const data = await res.json();
-  return data.data || [];
+  return { data: Array.isArray(data.data) ? data.data : [], missing: Array.isArray(data.not_found) ? data.not_found : [] };
 }
 
 /** Resolve every requested key, including multiple finishes of the same printing. */
 async function fetchBatch(entries) {
   const result = new Map();
-  function match(cards, requests) {
+  function match({ data: cards, missing = [] }, requests) {
     for (const entry of requests) {
+      if (missing.some(item => Object.entries(entry.identifier).every(([key, value]) => item[key] === value))) continue;
       const candidates = cards.filter(card => matchesIdentifier(card, entry.expected, entry.name));
       // A real Forest beats the front alias of a reversible Forest // Forest.
       const card = candidates.find(c => lookupName(c.name) === lookupName(entry.name)) || candidates[0];
@@ -232,12 +237,12 @@ export async function fetchCardData(identifiersOrNames) {
   const entries = [];
   for (const [key, info] of identifiers) {
     const cached = getCached(key);
-    if (cached && (!info.set || cached.setCode?.toLowerCase() === info.set.toLowerCase())
+    if (cached && (!info.id || cached.scryfallId === info.id) && (!info.set || cached.setCode?.toLowerCase() === info.set.toLowerCase())
       && (!info.collector_number || String(cached.collectorNumber).toLowerCase() === String(info.collector_number).toLowerCase())) {
       cardMap.set(key, cached);
       continue;
     }
-    const identifier = info.set && info.collector_number
+    const identifier = info.id ? { id: info.id } : info.set && info.collector_number
       ? { set: info.set.toLowerCase(), collector_number: String(info.collector_number) }
       : { name: info.name, ...(info.set ? { set: info.set.toLowerCase() } : {}) };
     entries.push({ key, name: info.name, identifier, expected: info });
@@ -245,9 +250,12 @@ export async function fetchCardData(identifiersOrNames) {
   const batches = [];
   // A name-only response must not take the first exact printing returned for the
   // same card. Keep generic/budget requests separate from constrained printings.
-  const constrained = entries.filter(entry => entry.expected.set || entry.expected.collector_number);
-  const generic = entries.filter(entry => !entry.expected.set && !entry.expected.collector_number);
-  for (const group of [constrained, generic]) {
+  const groups = { id: [], collector: [], set: [], name: [] };
+  for (const entry of entries) {
+    const id = entry.identifier;
+    groups[id.id ? 'id' : id.collector_number ? 'collector' : id.set ? 'set' : 'name'].push(entry);
+  }
+  for (const group of Object.values(groups)) {
     for (let i = 0; i < group.length; i += SCRYFALL_BATCH_SIZE) batches.push(group.slice(i, i + SCRYFALL_BATCH_SIZE));
   }
   const settled = await Promise.allSettled(batches.map(fetchBatch));
@@ -271,6 +279,7 @@ function addIdentifier(identifiers, card) {
   const name = card.displayName ?? card.name;
   identifiers.set(cardIdentityKey(card), {
     name,
+    ...(card.printingId && { id: card.printingId }),
     ...(card.setCode ? { set: card.setCode.toLowerCase() } : {}),
     ...(card.collectorNumber ? { collector_number: card.collectorNumber } : {}),
   });
@@ -310,7 +319,7 @@ export function collectCardIdentifiers(diffResult) {
     for (const card of section.printingChanges || []) {
       for (const prefix of ['old', 'new']) addIdentifier(identifiers, {
         name: card.name, setCode: card[`${prefix}SetCode`],
-        collectorNumber: card[`${prefix}CollectorNumber`], isFoil: card[`${prefix}IsFoil`],
+        collectorNumber: card[`${prefix}CollectorNumber`], isFoil: card[`${prefix}IsFoil`], printingId: card[`${prefix}PrintingId`],
       });
     }
   }
