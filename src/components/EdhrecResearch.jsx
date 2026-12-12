@@ -7,6 +7,55 @@ import './EdhrecResearch.css';
 
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 const ratio = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const comparisonRoles = {
+  earlyRamp: 'Ramp at mana value 0–2', draw: 'Card draw and access', interaction: 'Targeted interaction',
+  wipe: 'Board wipes', shieldsOthers: 'Protects other permanents', recursion: 'Graveyard recursion',
+};
+
+function CardChanges({ title, changes, incoming }) {
+  return <section>
+    <h4>{title}</h4>
+    <ul>{changes.map(change => {
+      const name = incoming ? change.in : change.out;
+      const evidence = incoming ? change.after : change.before;
+      const query = '!' + JSON.stringify(name);
+      return <li key={name}>
+        <a href={'https://scryfall.com/search?q=' + encodeURIComponent(query)} target="_blank" rel="noreferrer">{name}</a>
+        {evidence?.inclusion != null && <small>
+          {percent.format(evidence.inclusion)} inclusion{evidence.lift != null && <> · {ratio.format(evidence.lift)}× lift</>}
+        </small>}
+      </li>;
+    })}</ul>
+  </section>;
+}
+
+function HeatmapSummary({ reference }) {
+  const { changes, stats } = reference;
+  return <div className="edhrec-summary">
+    <p>Bracket {stats.bracket} · {stats.eligibleCount} eligible candidates from {stats.candidateCount} heatmap cards
+      {' · '}{stats.landCount} lands{stats.landBackCount > 0 && <> + {stats.landBackCount} spell{stats.landBackCount === 1 ? '' : 's'} with a land back</>}
+      {' · '}{stats.gameChangers} Game Changer{stats.gameChangers === 1 ? '' : 's'}{Number.isFinite(stats.gameChangerLimit) && <> of {stats.gameChangerLimit} allowed</>}
+    </p>
+    {changes.length ? <details>
+      <summary>{changes.length} library slot{changes.length === 1 ? '' : 's'} differ{changes.length === 1 ? 's' : ''} from the EDHREC average</summary>
+      <div className="edhrec-diff">
+        <CardChanges title="In the heatmap reference" changes={changes} incoming />
+        <CardChanges title="Only in the average" changes={changes} />
+      </div>
+    </details> : <p>The full heatmap selection matches the EDHREC average card for card.</p>}
+    <details><summary>How cards are selected</summary>
+      <p>Every section of this commander’s heatmap contributes candidates. CLC weighs inclusion, lift and the number of decks behind each card. The cohort’s mana curve, land base and card roles guide the choices for the full library.</p>
+      <table className="edhrec-roles">
+        <caption>Library roles estimated from card text. A card can serve several roles.</caption>
+        <thead><tr><th scope="col">Role</th><th scope="col">Heatmap</th><th scope="col">Average</th></tr></thead>
+        <tbody>{Object.entries(comparisonRoles).map(([key, label]) => <tr key={key}>
+          <th scope="row">{label}</th><td>{stats.roles[key] || 0}</td><td>{stats.averageRoles[key] || 0}</td>
+        </tr>)}</tbody>
+      </table>
+      <p>Review early combos, chained extra turns and how soon the deck can win when judging its bracket at your table. The reference has no measured DTI.</p>
+    </details>
+  </div>;
+}
 
 function ResearchBlock({ block, referenceNames }) {
   return <div className="edhrec-block">
@@ -116,25 +165,14 @@ export default function EdhrecResearch({ disabled, lastSaved, onSave }) {
         <h3>{result.title}</h3>
         <p className="edhrec-source">{result.deckCount != null && <>{result.deckCount.toLocaleString()} decks · </>}
           <a href={result.sourceUrl} target="_blank" rel="noreferrer">EDHREC recommendations</a> · <a href={result.averageUrl} target="_blank" rel="noreferrer">Average deck</a></p>
+        {(result.reference || result.heatmapReference) && <label>Reference list
+          <select value={variant} onChange={event => changeVariant(event.target.value)} disabled={disabled}>
+            <option value="heatmap">CLC heatmap reference</option>
+            <option value="average" disabled={!result.reference}>EDHREC average deck</option>
+          </select>
+        </label>}
         {reference ? <>
-          <label>Reference list
-            <select value={variant} onChange={event => changeVariant(event.target.value)} disabled={disabled}>
-              <option value="heatmap">CLC heatmap reference</option>
-              <option value="average">EDHREC average deck</option>
-            </select>
-          </label>
-          {variant === 'heatmap' && <div>
-            {reference.changes.length
-              ? <><p>Swaps from the EDHREC average</p>
-                <ul className="edhrec-swaps">{reference.changes.map(swap => <li key={swap.out}>
-                  {swap.out} → <strong>{swap.in}</strong>
-                  <small>Inclusion {percent.format(swap.before.inclusion)} → {percent.format(swap.after.inclusion)} · Lift {ratio.format(swap.before.lift)}× → {ratio.format(swap.after.lift)}×</small>
-                </li>)}</ul></>
-              : <p>The average deck is the heatmap reference for this cohort. No swaps met the criteria.</p>}
-            <details><summary>How cards are selected</summary>
-              <p>CLC starts with the cohort’s average deck. Up to three Top Cards or High Lift cards can replace cards of the same type when more evidence supports them on both inclusion and lift. The comparison preserves lands, commanders and shared commander creature types, and caps each swap at the outgoing card’s mana value. This reference has no measured DTI.</p>
-            </details>
-          </div>}
+          {variant === 'heatmap' && <HeatmapSummary reference={reference} />}
           <details><summary>Preview 100-card reference</summary><pre>{reference.text}</pre></details>
           <label>Reference deck name<input value={name} maxLength={200} disabled={disabled || saved}
             onChange={event => setName(event.target.value)} /></label>
@@ -144,7 +182,7 @@ export default function EdhrecResearch({ disabled, lastSaved, onSave }) {
             </button>
             <CopyButton getText={() => reference.text} label="Copy reference" />
           </div>
-        </> : <p role="status">{result.referenceIssue}</p>}
+        </> : <p role="status">{(variant === 'heatmap' && result.heatmapIssue) || result.referenceIssue}</p>}
       </section>
       {result.warnings.map(warning => <p key={warning} role="status">{warning}</p>)}
       <section className="edhrec-pool">

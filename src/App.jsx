@@ -31,10 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.77.0';
+const APP_VERSION = '2.78.0';
 const WHATS_NEW = [
-  'Generate a commander reference from EDHREC in Decks → Add decks',
-  'Explore inclusion and lift, and copy DeckCheck lists by card type',
+  'Build a Commander reference from the full EDHREC heatmap',
+  'Compare its card choices with the EDHREC average before saving',
 ];
 
 function getResetToken() {

@@ -1,5 +1,6 @@
 import { normalizedName } from './cardIdentity.js';
 import { parse } from './parser.js';
+import { buildHeatmapReference } from './heatmapReference.js';
 import { primaryType } from './scryfall.js';
 
 const EDHREC = 'https://edhrec.com';
@@ -95,8 +96,16 @@ function collectCandidates(sections) {
           priority: PRIORITY_TAGS.includes(tag),
           fallbackType: SECTION_TYPES[tag],
         });
-      } else if (!cards.get(key).fallbackType) {
-        cards.get(key).fallbackType = SECTION_TYPES[tag];
+      } else {
+        const existing = cards.get(key);
+        existing.fallbackType ||= SECTION_TYPES[tag];
+        // An early highlight can lack statistics supplied by its typed section.
+        if (!(existing.potential_decks > 0 && Number.isFinite(existing.num_decks)) &&
+            view.potential_decks > 0 && Number.isFinite(view.num_decks)) {
+          existing.num_decks = view.num_decks;
+          existing.potential_decks = view.potential_decks;
+          existing.lift = view.lift;
+        }
       }
     }
   }
@@ -204,59 +213,6 @@ function readReference(deck, commanders, printings) {
   return { text, count };
 }
 
-const bySupport = (a, b) => b.inclusion - a.inclusion || b.lift - a.lift || a.name.localeCompare(b.name);
-
-function creatureTypes(card) {
-  const face = (card.card_faces?.[0]?.type_line || card.type_line || '').split(' // ')[0];
-  const [types, subtypes = ''] = face.split(' — ');
-  return types.includes('Creature') ? subtypes.replace(/Time Lord/g, 'Time-Lord').split(' ').filter(Boolean) : [];
-}
-
-function heatmapProfile(row, card, commanderTypes, colors) {
-  if (!card || card.legalities?.commander !== 'legal' || typeof card.game_changer !== 'boolean' ||
-      !Number.isFinite(card.cmc) || !card.type_line || !Array.isArray(card.color_identity) ||
-      !card.color_identity.every(color => colors.has(color))) return null;
-  // Preserve land drops (including spell/land cards) and mana production.
-  if (/\bLand\b/.test(card.type_line) || card.produced_mana?.length) return null;
-  if (!(row.eligibleDecks > 0 && row.decks > 0 && row.decks <= row.eligibleDecks && row.lift > 0)) return null;
-  const types = creatureTypes(card);
-  const shared = commanderTypes.filter(type => types.includes(type) || card.keywords?.includes('Changeling'));
-  return { ...row, type: primaryType(card.type_line), shared: shared.join(' '), cmc: card.cmc, gameChanger: card.game_changer };
-}
-
-function refineReference(reference, zoneNames, blocks, printings) {
-  const changes = [];
-  const baseline = { ...reference, changes };
-  const zone = zoneNames.map(name => printings.get(normalizedName(name)));
-  if (!zone.every(card => card?.type_line && Array.isArray(card.color_identity))) return baseline;
-  const commanderTypes = [...new Set(zone.flatMap(creatureTypes))].sort();
-  const colors = new Set(zone.flatMap(card => card.color_identity));
-  const deck = parse(reference.text);
-  const commanderKeys = new Set(deck.commanders.map(normalizedName));
-  const profiles = blocks.flatMap(block => block.cards)
-    .map(row => heatmapProfile(row, printings.get(normalizedName(row.name)), commanderTypes, colors))
-    .filter(Boolean).sort(bySupport);
-  const additions = profiles.filter(row => row.priority && !deck.mainboard.has(normalizedName(row.name)));
-  const available = profiles.filter(row => {
-    const key = normalizedName(row.name);
-    return !row.priority && !commanderKeys.has(key) && deck.mainboard.get(key)?.quantity === 1;
-  }).reverse();
-  for (const add of additions) {
-    const index = available.findIndex(cut => cut.type === add.type && cut.shared === add.shared &&
-      cut.gameChanger === add.gameChanger && cut.cmc >= add.cmc && cut.inclusion < add.inclusion &&
-      cut.lift < add.lift && cut.decks <= add.decks);
-    if (index < 0) continue;
-    const [cut] = available.splice(index, 1);
-    changes.push({ out: cut.name, in: add.name, before: cut, after: add });
-    if (changes.length === 3) break;
-  }
-  if (!changes.length) return baseline;
-  const swaps = new Map(changes.map(change => [normalizedName(change.out), change.in]));
-  const library = [...deck.mainboard.entries()].filter(([key]) => !commanderKeys.has(key))
-    .map(([key, card]) => [swaps.get(key) || card.displayName, card.quantity]);
-  return { ...readReference({ commander: deck.commanders, cards: { library } }, deck.commanders, printings), changes };
-}
-
 /** Both resources are requested from the same public cohort; a missing average leaves the research blocks available. */
 export async function loadEdhrecResearch(input, { bracket, budget, theme, signal } = {}) {
   const result = await loadRecommendations(researchPath(input, { bracket, budget, theme }), signal);
@@ -266,7 +222,7 @@ export async function loadEdhrecResearch(input, { bracket, budget, theme, signal
   if (!zone?.length || !zone.every(c => validName(c.name))) throw new Error('EDHREC returned an unreadable command zone.');
   const candidates = collectCandidates(cardlists);
   if (!candidates.length) throw new Error('This EDHREC cohort has no recommended cards.');
-  let average, reference = null, heatmapReference = null, referenceIssue = '';
+  let average, reference = null, heatmapReference = null, referenceIssue = '', heatmapIssue = '';
   try {
     average = await readPage('average-decks', path, signal);
   } catch (error) {
@@ -274,10 +230,14 @@ export async function loadEdhrecResearch(input, { bracket, budget, theme, signal
     referenceIssue = error.message;
   }
   const averageViews = average?.container?.json_dict?.cardlists?.flatMap(section => section.cardviews || []) || [];
+  const known = new Set([...candidates, ...averageViews, ...zone].map(view => normalizedName(view.name || '')));
+  const averageOnly = Object.values(average?.deck?.cards || {}).filter(Array.isArray).flat()
+    .filter(row => Array.isArray(row) && validName(row[0]) && !known.has(normalizedName(row[0])))
+    .map(([name]) => ({ name }));
   const warnings = [];
   let printings = new Map();
   try {
-    printings = await loadPrintings([...candidates, ...averageViews, ...zone], signal);
+    printings = await loadPrintings([...candidates, ...averageViews, ...zone, ...averageOnly], signal);
   } catch (error) {
     if (signal?.aborted) throw error;
   }
@@ -287,14 +247,18 @@ export async function loadEdhrecResearch(input, { bracket, budget, theme, signal
   if (!referenceIssue) {
     try {
       reference = readReference(average?.deck, names, printings);
-      heatmapReference = refineReference(reference, names, blocks, printings);
     }
     catch (error) { referenceIssue = error.message; }
+  }
+  if (reference) {
+    const sourceBracket = { exhibition: 1, core: 2, upgraded: 3, optimized: 4, cedh: 5 }[path.split('/')[1]] ?? 3;
+    try { heatmapReference = buildHeatmapReference(reference, names, blocks, printings, sourceBracket); }
+    catch (error) { heatmapIssue = error.message; }
   }
   return {
     title: page.header || card.name, commanders: names.map(name => printings.get(normalizedName(name))?.name || name),
     sourceUrl: `${EDHREC}/commanders/${path}`, averageUrl: `${EDHREC}/average-decks/${path}`,
     deckCount: Number.isSafeInteger(card.num_decks) ? card.num_decks : null,
-    reference, heatmapReference, referenceIssue, blocks, cardCount, warnings,
+    reference, heatmapReference, referenceIssue, heatmapIssue, blocks, cardCount, warnings,
   };
 }
