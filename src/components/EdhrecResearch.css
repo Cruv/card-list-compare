@@ -14,12 +14,16 @@
 .edhrec-block summary { padding: 12px 98px 12px 0; min-height: 44px; font-weight: 600; }
 .edhrec-block summary span { color: var(--text-secondary); font-weight: 400; }
 .edhrec-block > .copy-btn { position: absolute; top: 2px; right: 0; min-width: 78px; padding: 8px; }
-.edhrec-block table { border-collapse: collapse; width: 100%; margin: 3px 0 12px; font-size: 13px; }
-.edhrec-block td, .edhrec-block th { padding: 6px 5px; text-align: right; vertical-align: top; border-bottom: 1px solid var(--border-color); }
-.edhrec-block th:first-child { text-align: left; overflow-wrap: anywhere; }
-.edhrec-block tbody th { font-weight: 500; }
+.edhrec-research table { border-collapse: collapse; width: 100%; margin: 3px 0 12px; font-size: 13px; }
+.edhrec-research td, .edhrec-research th { padding: 6px 5px; text-align: right; vertical-align: top; border-bottom: 1px solid var(--border-color); }
+.edhrec-research th:first-child { text-align: left; overflow-wrap: anywhere; }
+.edhrec-research tbody th { font-weight: 500; }
+.edhrec-roles caption { text-align: left; color: var(--text-secondary); padding: 8px 0 4px; }
 .edhrec-block small { display: block; color: var(--text-secondary); font-size: 11px; }
-.edhrec-swaps { padding-left: 20px; margin: 4px 0 10px; font-size: 13px; }
+.edhrec-summary { display: grid; gap: 10px; }
+.edhrec-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 14px; margin: 10px 0 4px; }
+.edhrec-diff ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.edhrec-diff li { padding: 3px 0; font-size: 13px; overflow-wrap: anywhere; }
+.edhrec-diff small { display: block; color: var(--text-secondary); }
 .edhrec-reference details > p { margin-top: 6px; }
-.edhrec-swaps small { display: block; color: var(--text-secondary); }
 .edhrec-inclusion { display: block; width: 52px; max-width: 100%; height: 8px; margin-left: auto; accent-color: var(--accent); }
