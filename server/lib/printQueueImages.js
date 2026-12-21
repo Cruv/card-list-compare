@@ -247,6 +247,27 @@ async function readFrozenImage(directory, name, image) {
 
 const PRINTING_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
+// Only catalog faces with exact printing IDs can leave the bridge cache. Resolve
+// from the signed-off copy, including meld and paired-token face metadata that
+// is not present in a queue item's abbreviated artwork record.
+export function frozenScryfallCopy(manifest, image, face) {
+  if (image.source !== 'scryfall' || !PRINTING_ID.test(image.identifier)) return null;
+  return manifest.copies.find(copy => {
+    const original = copy[face];
+    return validFrozenFace(original, face) && original.source === image.source
+      && original.identifier === image.identifier && original.sha256 === image.sha256
+      && original.size === image.size && original.format === image.format;
+  });
+}
+
+export async function recoverScryfallPreview(manifest, image, face) {
+  const copy = frozenScryfallCopy(manifest, image, face);
+  if (!copy) throw printError('The original artwork has no verified printing reference.', 410);
+  const bytes = await recoverFrozenImage(copy, copy[face], manifest.plan.resolvedCards || [], new Map(), AbortSignal.timeout(20000));
+  if (!exactImage(bytes, image)) throw printError('The original artwork has changed.', 409);
+  return bytes;
+}
+
 function frozenFacePrinting(copy, image) {
   return image?.sourceFace === 'front'
     ? { displayName: image.name || copy.displayName, setCode: image.setCode, collectorNumber: image.collectorNumber }

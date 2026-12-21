@@ -941,7 +941,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
           {job.manifestSha256 && <button className="btn btn-secondary btn-sm" type="button" onClick={() => downloadManifest(job)}>Download batch details</button>}
           {['ready', 'completed', 'failed', 'canceled'].includes(job.state) && job.artifacts?.length > 0 && <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => jobAction(standalone ? expireStandalonePrintArtifacts : expirePrintArtifacts, job)}>Remove PDFs</button>}
         </div>
-        <p className="print-panel-meta">Saved backs remain available until completed or canceled. Ready and finished PDFs normally expire after seven days. Removing PDFs keeps the batch record.</p>
+        <p className="print-panel-meta">Ready and finished PDFs expire 24 hours after generation. Saved backs stay available until completed or canceled. The batch record keeps your list and artwork choices for regeneration.</p>
       </details>
     </article>;
   }

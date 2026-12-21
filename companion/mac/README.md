@@ -74,6 +74,11 @@ a companion older than 2.55.0 until finished or canceled. An explicitly abandone
 terminal batch retains its receipt history without blocking future updates. Code/runtime
 rollback preserves configuration, the token, PDFs and the ledger. The first installation
 has no previous version to roll back to. No version change prints a test sheet automatically.
+After a successful managed activation the installer keeps the current and previous
+bundles. While the station is paused and idle, it may remove older bundles whose
+files still match their manifests. Modified or unrecognized installations, running
+code and incomplete newer upgrades are left alone. Cleanup failure leaves the
+new selection in place.
 An unresolved job containing a recovery attempt also blocks rollback below 2.57.0.
 Unresolved centered Crowned A4 Landscape batches block rollback below 2.59.1.
 Unresolved Crowned A4 Portrait 3×2 batches block rollback below 2.60.0. If that
@@ -568,8 +573,12 @@ will stop under the new code rather than silently change orientation. Use the pr
 to reconcile those batches first; never erase receipts or rewrite fingerprints to resume.
 
 PDF limits default to 1 GiB per artifact and 2 GiB per job. Hashing and downloading stream
-in 256 KiB blocks. Completed/failed/canceled local PDF directories expire after seven days;
-active, uncertain, saved-back, reload and paper-clearance files are retained. CLC-side
+in 256 KiB blocks. The worker removes completed, failed or canceled jobs' downloaded
+PDFs 24 hours after generation. For older jobs without a generation timestamp it
+uses the earlier of the file's modification time and the job's terminal update.
+Existing `retention_days` values above one are capped at one day in memory.
+Active, uncertain, saved-back, reload and paper-clearance files stay protected.
+Once those jobs are resolved, overdue downloads can expire on the next poll. CLC-side
 cancellation of dormant backs is reconciled by the Mac without printing or historical alerts.
 Job/pass/event tombstones remain in the
 ledger to prevent duplicate submission. Do not delete the ledger to retry a print.

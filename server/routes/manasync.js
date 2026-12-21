@@ -51,7 +51,7 @@ router.post('/print-jobs/:jobId/confirmation-queue',handle(async req => {
 router.get('/print-queue/:id/artwork/:face',async (req,res,next) => {
   try {
     const { ownedQueueArtwork } = await import('../lib/printJobBridge.js');
-    const artwork = ownedQueueArtwork(req.user.userId, req.params.id, req.params.face);
+    const artwork = await ownedQueueArtwork(req.user.userId, req.params.id, req.params.face);
     res.set({ 'Content-Type':artwork.contentType, 'Content-Length':String(artwork.bytes.length),
       'Cache-Control':'private, no-store', 'X-Content-SHA256':artwork.sha256 });
     res.send(artwork.bytes);

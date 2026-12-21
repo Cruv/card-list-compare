@@ -268,10 +268,21 @@ opens the shared review and retries staging if required. Confirming usable quant
 those images to the new proxy holdings; a deliberate reprint uses a new native print batch.
 
 CLC groups copies by card identity and front/back image hashes. Reopening the same batch
-reuses its confirmation items, including after native PDF/artifact cleanup. Automatic staging
-retains the images before cleanup. An older batch whose images were already deleted cannot
-be reconstructed from its checksum. The retained `manasync-artwork/` directory beside `DB_PATH` must be backed up
-with the database and bridge key while confirmations remain pending.
+reuses its confirmation items after PDF cleanup. Automatic staging saves the images before
+cleanup. Back up the database, bridge key and any protected originals still required by the
+outbox in `manasync-artwork/` beside `DB_PATH`.
+
+After 24 hours, CLC can remove a local Scryfall image once **every** reference for that
+owner belongs to an expired job with a verified manifest, exact printing ID and acknowledged
+publication to ManaSync's matching account and image addresses. Unfinished physical jobs,
+newer references, saved MPC originals, unpublished or held plans and legacy uploads keep
+their copies. Maintenance scans run on startup and hourly without downloading artwork.
+
+Reopening a published plan reuses its saved record. If its preview has expired, requesting
+the image retrieves the original face from Scryfall and verifies the file format, byte count
+and SHA-256 against the batch. The preview is served without saving a new local copy. If the
+provider is offline or the artwork has changed, the preview is unavailable. The pending
+record and artwork already uploaded to ManaSync remain intact.
 
 Before publishing a pending plan, CLC uploads each retained JPEG/PNG face using
 `PUT /api/v1/proxy-art/:sha256` with the original scoped token and expected account. The

@@ -19,6 +19,43 @@ filesystem. Administration → System also offers a database download. Verify im
 `docker compose stop` first. Keep independent dated copies; `.bak` is overwritten on normal
 starts and stops and is not a versioned backup history.
 
+### Rolling recovery points
+
+For an installation with a Mac Print Station, run [backup_clc.py](../scripts/backup_clc.py)
+as the owner every six hours and immediately before deployment. The household login
+agent is `local.clc.verified-backup`. Run the same installed command for a preflight.
+It uses the current active and previous image overrides from the private deployment
+directory. Keep overrides out of disposable backup paths. Keep current and previous
+image digests locally. Never prune the entire Docker host.
+
+```sh
+python3 -I -B scripts/backup_clc.py --database "$DATA/cardlistcompare.db" \
+  --station "$STATION/station.sqlite3" --directory "$BACKUPS/verified" \
+  --include "runtime.env=$DEPLOYMENT/runtime.env" \
+  --include "station-token=$CONFIG/station-token"
+```
+
+Use a private directory outside the repository. Add one `--include NAME=PATH` per
+configuration file, including hidden server keys, Compose files, the native settings,
+token and LaunchAgent. The example illustrates the arguments. Use the full installed
+configuration for production. Keep these files private. A disabled or logged-out
+agent cannot schedule captures. Check its exit status, error log and capture times.
+
+The newest **three** verified points survive regardless of age. The server is read
+through an open file descriptor. The station ledger includes committed WAL changes.
+Integrity, foreign keys, required tables, checksums and the configuration inventory
+are checked before retiring an older point. A failed check stops rotation. Investigate
+any failure before retrying. `.bak` is the application's separate boot fallback.
+
+These local points exclude caches, PDFs, generated images, bundles and generator
+installations. Dated deployment paths below describe historical rollouts. Their
+large backup trees were retired in December 2026. Maintain the active user's
+print recipes, manifests and submission receipts. Restore the server and ledger
+only after checking for newer writes, outstanding physical work and credentials.
+They are sampled separately. Reconcile uncertain passes before any resubmission.
+A lost disk can also lose these local copies, pending files and unique artwork.
+Regeneration requires the provider to return the original image bytes.
+
 **Recover:** `loadDatabase()` (`server/db.js`) already tries `DB_PATH`, then `.bak`, then
 `.tmp` on boot, and **refuses to start** rather than overwrite a corrupt file with an empty
 one. To restore manually: stop the container, replace `cardlistcompare.db` with a good copy
@@ -69,8 +106,8 @@ an application change.
 The owner authorized a safe repair. The complete original row, column/schema definitions,
 exact list text, hashes, provenance and restoration instructions were preserved privately at
 `/Users/cruv/docker/Backups/cardlistcompare/20261015T223359Z-orphan-snapshot-repair/quarantine`.
-The same case contains the fresh stopped `data-complete` backup, private deployment configuration
-and verification receipts. The archive and its directory were fsynced before removing the
+This path is historical. The quarantine and repair records now live in the private
+deployment directory under `retained-records/orphan-snapshot-repair/`. The archive and its directory were fsynced before removing the
 single inaccessible active row. It was **not** assigned to a guessed user or replacement deck.
 
 The deployed v2.57.4 sql.js transaction helper performed the offline repair with networking
@@ -149,7 +186,7 @@ When adding a `server/routes/*` endpoint:
   browser CSP evidence when external-resource behavior changes. Server-only activation
   must retain native printer state and reconnect the existing companion.
 - **Rollback:** select a previous verified registry SHA/digest with `CLC_IMAGE`. Preserve
-  a fresh complete backup first and check code/schema compatibility. Migrations may repair
+  a fresh verified recovery point first and check code/schema compatibility. Migrations may repair
   stored data; older code is not automatically compatible. Never overwrite newer user
   work merely to roll back an image. If a matching DB restore is necessary, stop only the
   affected service and explicitly account for writes since the backup.
@@ -173,7 +210,7 @@ Supplying a weak secret is an error even in development. The npm server scripts 
 The Scryfall image worker processes one queued job at a time. There are at most two pending
 jobs per user and twenty overall. Interrupted processing jobs return to `queued` at startup.
 Completed ZIPs expire after 24 hours; cleanup runs at startup and hourly. Scryfall images
-are cached on disk, cleaned after 30 days by file modification time, and subject to the
+are cached on disk, cleaned 24 hours after download, and subject to the
 `max_image_cache_mb` server setting. Check `[DownloadQueue]` logs and free disk space when
 downloads stall. A Scryfall job only completes after every requested copy and required
 face has an image and the ZIP finishes writing. Progress is in image files, so a two-faced
@@ -257,14 +294,14 @@ For the current Mac, a future registry cutover must preserve all of the followin
   values. A credential rotation is a separate coordinated change: JWT rotation signs users
   out, and station rotation must update both server and native token file together. Do not
   commit values, paste resolved Compose into chat, or regenerate keys merely to change images.
-- Back up the **whole data directory**, not just its database. It includes hidden signing/
-  encryption keys (`.print-claim-secret`, `.manasync-bridge-key`,
-  `.print-station-notifications-key`), job PDFs/manifests, retained ManaSync artwork, generator
-  source/environments/wheels, caches and downloads. Preserve symlinks. The server's sql.js
-  file is atomically replaced; inspect copied immutable snapshots and never run a competing
-  backend against it. Take a fresh stopped-container complete backup before activation.
-- Preserve the native companion independently: its SQLite ledger/WAL-aware backup, private
-  config/token and settings, cached artifacts, installed bundle/selection and LaunchAgent.
+- Preserve the **whole live bind mount** through the update. Before activating a new
+  image, take a verified [recovery point](#rolling-recovery-points). For a schema
+  migration, capture the quiet point after stopping only CLC. Check that signing,
+  bridge and notification keys, private runtime variables and the selected Compose
+  files are protected. Keep unresolved jobs and pinned generator installations in place.
+- Preserve the native companion independently. Include its SQLite ledger using the
+  online backup API, private configuration, token and LaunchAgent. Keep its installed
+  versions, proofs and any pending artifacts on the Mac.
   A server image switch does not require reinstalling or updating it, resetting CUPS, or
   changing Epson profiles/physical proof. Leave it running and enabled. Check unresolved
   server/native/CUPS work before a server restart; do not pause/cancel/retry jobs as a shortcut.
@@ -784,7 +821,7 @@ retained job and temporary generation files. A retained job is capped at 2 GiB i
 sources; one PDF can be at most 1 GiB. Saved MPC sources stream sequentially to disk with
 a 1.5 GiB total limit and 20 MiB per image. A single worker processes at most 250 copies per job, with
 two pending jobs per user and ten awaiting generation overall. Ready/terminal PDFs expire
-after seven days. Active, queued, uncertain and saved-back jobs never expire automatically. Use
+24 hours after generation. Active, queued, uncertain and saved-back jobs never expire automatically. Use
 **Remove PDFs** on a safe batch to release disk space while preserving its manifest/history.
 
 Before sending, configure and prove the Mac's Epson queue, color options and manual DFC
@@ -797,7 +834,7 @@ and unchanged v6 slot geometry without physical output. Household v6 cutting and
 flip/alignment proof remain pending; do not enable those proof flags from software QA alone.
 
 Print state and event receipts use `runTransaction()` to persist together. Back up the
-whole data directory before deployment/schema upgrades. Artifact expiry keeps private
+databases, keys and configuration before deployment/schema upgrades. Keep the live bind intact. Artifact expiry keeps private
 snapshot text/art identity in the database; deleting an account purges that history and
 its files after active physical submissions have been reconciled. Untracking or pruning
 a source snapshot does not rewrite a frozen print job.

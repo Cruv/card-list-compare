@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, existsSync, symlinkSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
@@ -107,6 +107,75 @@ const first = () => bridge.listQueue(1)[0];
 const confirm = (quantity=1,operationId=randomUUID(),revision=first().pendingProxy.revision) => bridge.confirmIncrement(1,first().id,
   {operationId,quantity,expectedRevision:revision,expectedConnection:expected()});
 const publish = async () => { await connect(); await plans.processPendingProxyPlans(); return first(); };
+
+describe('expiration of published Scryfall bridge copies', () => {
+  const url = 'https://cards.scryfall.io/png/front/frozen.png';
+  const retained = () => join(artwork.BRIDGE_ARTWORK_DIR, '1', hash(PNG) + '.png');
+  function selectScryfall() {
+    const manifest = JSON.parse(db.get('SELECT manifest_json FROM print_jobs WHERE id=?',[jobId]).manifest_json);
+    const id = randomUUID();
+    manifest.plan.resolvedCards = [{scryfallId:id,imageUrls:{front:url}}];
+    for (const copy of manifest.copies) Object.assign(copy.front,{source:'scryfall',identifier:id});
+    const json = JSON.stringify(manifest);
+    db.run('UPDATE print_jobs SET manifest_json=?,manifest_sha256=? WHERE id=?',[json,hash(json),jobId]);
+  }
+  function expire() {
+    db.run("UPDATE print_jobs SET state='expired' WHERE id=?", [jobId]);
+    rmSync(join(dir, 'jobs', jobId),{recursive:true});
+  }
+  it('prunes 24h after generation, preserves original confirmations and recovers only matching bytes on demand',async () => {
+    selectScryfall();
+    const item = await publish();
+    expire();
+    const created = Date.now();
+    vi.useFakeTimers({toFake:['Date']});
+    vi.setSystemTime(created + 24 * 3600000 - 5000);
+    expect(artwork.cleanupBridgeArtwork()).toBe(0);
+    expect(existsSync(retained())).toBe(true);
+    fetch.mockClear();
+    vi.setSystemTime(created + 24 * 3600000 + 5000);
+    expect(artwork.cleanupBridgeArtwork()).toBe(1);
+    expect(artwork.cleanupBridgeArtwork()).toBe(0);
+    expect(existsSync(retained())).toBe(false);
+    expect(artwork.stagePrintJob(1,jobId)).toMatchObject({replayed:true,items:[{id:item.id}]});
+    await expect(artwork.ownedQueueArtwork(2,item.id,'front')).rejects.toThrow('Artwork not found');
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockImplementationOnce(async () => new Response(PNG,{headers:{'Content-Type':'image/png'}}));
+    const preview = await artwork.ownedQueueArtwork(1,item.id,'front');
+    expect(preview.bytes).toEqual(PNG);
+    expect(fetch).toHaveBeenCalledWith(url,expect.objectContaining({redirect:'error'}));
+    expect(existsSync(retained())).toBe(false);
+    expect((await confirm()).status).toBe('reported');
+    expect(assetHashes.size).toBe(1);
+    fetch.mockImplementation(async request => request === url
+      ? new Response(Buffer.alloc(PNG.length),{headers:{'Content-Type':'image/png'}}) : response({error:'no match'},404));
+    await expect(artwork.ownedQueueArtwork(1,item.id,'front')).rejects.toThrow('Could not recover');
+    db.run("UPDATE print_jobs SET manifest_sha256='changed' WHERE id=?",[jobId]);
+    fetch.mockClear();
+    await expect(artwork.ownedQueueArtwork(1,item.id,'front')).rejects.toThrow('checksum');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each(['offline','active','shared','custom','symlink','wrongReceipt'])('retains %s artwork',async kind => {
+    if (kind !== 'custom') selectScryfall();
+    if (kind === 'offline') artwork.stagePrintJob(1,jobId);
+    else await publish();
+    if (kind === 'active') db.run("UPDATE print_jobs SET state='backs_pending' WHERE id=?",[jobId]);
+    else expire();
+    if (kind === 'shared') db.run(`INSERT INTO manasync_print_items(id,user_id,card_json,quantity,created_at,artwork_json)
+      SELECT ?,user_id,card_json,quantity,created_at,artwork_json FROM manasync_print_items`,[randomUUID()]);
+    if (kind === 'wrongReceipt') db.run('UPDATE manasync_pending_proxy_plans SET account_id=?',[otherAccount]);
+    if (kind === 'symlink') {
+      renameSync(join(artwork.BRIDGE_ARTWORK_DIR, '1'), join(dir, 'protected'));
+      symlinkSync(join(dir,'protected'),join(artwork.BRIDGE_ARTWORK_DIR, '1'));
+    }
+    vi.useFakeTimers({toFake:['Date']});
+    vi.setSystemTime(Date.now()+2*86400000);
+    fetch.mockClear();
+    expect(artwork.cleanupBridgeArtwork()).toBe(0);
+    expect(existsSync(retained())).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
 
 describe('native pending proxy plans',() => {
   it('keeps original confirmations and skips alternate layouts in manual and background staging', async () => {

@@ -467,7 +467,8 @@ describe('alternate layout from immutable print receipts', () => {
   ])('regenerates a saved 1 mm Dahle batch on $layout.paperSize and preserves the original PDF', async ({ layout, recipeId }) => {
     const recipe = { id: 'household-dahle-a4-punch-v1', paperSize: dahle.paperSize, printPreset: dahle.printPreset, bleedMm: 1 };
     const original = frozenBatch({ state: 'ready', recipe });
-    db.run('UPDATE print_jobs SET expires_at = NULL WHERE id = ?', [original.id]);
+    // This legacy fixture lacks generatedAt. Place the ready artifact within its 24-hour window.
+    db.run('UPDATE print_jobs SET expires_at = NULL, updated_at = ? WHERE id = ?', [new Date().toISOString(), original.id]);
     const before = rowFor(original.id), events = eventsFor(original.id);
     const saved = queue.getOwnedPrintJob(1, 1, original.id);
     const read = await review(original, layout);

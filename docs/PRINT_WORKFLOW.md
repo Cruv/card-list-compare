@@ -471,7 +471,7 @@ Matching back passes are parked in durable
 continue without an operator flip. The list keeps each job name, requester, full batch ID,
 packet label/count and front-completion time. Save the physical sheets by their printed
 `CLC <job-short-ID> DFC x/y` identity. Unfinished backs and their immutable PDFs remain
-stored across restarts and beyond the normal seven-day artifact expiry, until completed or
+stored across restarts and beyond the normal 24-hour artifact expiry, until completed or
 canceled. They still consume the shared disk quota.
 
 When ready—even on another day—select the batch's paper size on the Mac station, then
@@ -779,7 +779,8 @@ after inspecting the failure. A claimed or uncertain job and any saved backs kee
 receipts and state. Use the exact job's cancellation or paper-clearance controls before
 moving past a blocked reservation or requested back packet.
 
-Ready and terminal artifacts expire after seven days; queued, active, uncertain and
+Ready and terminal artifacts expire 24 hours after generation. Hourly cleanup removes eligible files.
+Copies needed for generation or reconciliation stay protected. Queued, active, uncertain and
 refeed-waiting, paper-reset and saved-back batches are protected without a waiting-time limit. Default retained-job storage is 10 GiB, configurable
 with `PRINT_STORAGE_MAX_MB`; preparation reserves 5 GiB for the retained job plus temporary
 sheet images and PDF parts. Remove old PDFs if that working space is unavailable. The manifest

@@ -206,6 +206,64 @@ class StationTests(unittest.TestCase):
         self.station.ledger.db.close()
         self.temp.cleanup()
 
+    def test_terminal_pdf_expires_from_generation_and_preserves_receipts(self):
+        self.client.job["generatedAt"] = "2026-01-01T00:00:00.000Z"
+        self.assertEqual(self.station.poll_once(), "submitted EPSON-1")
+        self.cups.history[0]["state"] = 9
+        self.station.poll_once()
+        self.assertEqual(self.station.poll_once(), "completed")
+        ledger = self.station.ledger
+        receipts = list(ledger.db.iterdump())
+        path = ledger.directory / "job1" / "ordinary.pdf"
+        self.assertEqual(self.config["retention_days"], 7)  # legacy config
+        with mock.patch.object(station.time, "time", return_value=1767311999):
+            self.station.cleanup()
+            self.assertTrue(path.exists())
+        with mock.patch.object(station.time, "time", return_value=1767312000):
+            self.station.cleanup()
+            self.station.cleanup()
+        self.assertFalse(path.parent.exists())
+        self.assertEqual(receipts, list(ledger.db.iterdump()))
+        self.assertEqual(len(self.cups.submissions), 1)
+
+    def test_legacy_download_cleanup_skips_unfinished_jobs_and_non_artifacts(self):
+        ledger = self.station.ledger
+        with mock.patch.object(station.time, "time", return_value=200000):
+            for state in ("completed", "failed", "canceled", "active", "backs_pending", "uncertain",
+                          "awaiting_refeed", "awaiting_clearance", "awaiting_paper_reset"):
+                self.station.adopt(job(job_id=state))
+                ledger.set_job(state, state)
+                directory = ledger.directory / state
+                directory.mkdir()
+                pdf = directory / "ordinary.pdf"
+                pdf.write_bytes(PDF)
+                os.utime(pdf, (113600, 113600))
+                (directory / "extra.pdf").write_bytes(PDF)
+            self.station.cleanup()
+        for row in ledger.db.execute("SELECT id,state FROM jobs"):
+            directory = ledger.directory / row["id"]
+            self.assertEqual((directory / "ordinary.pdf").exists(), row["state"] not in station.TERMINAL)
+            self.assertTrue((directory / "extra.pdf").exists())
+        self.assertEqual(self.cups.submissions, [])
+
+    def test_pdf_cleanup_never_follows_job_or_artifact_links(self):
+        ledger = self.station.ledger
+        outside = self.directory / "outside"
+        outside.mkdir()
+        target = outside / "ordinary.pdf"
+        target.write_bytes(PDF)
+        for job_id in ("linked", "linkedfile"):
+            self.station.adopt(job(job_id=job_id))
+            ledger.write("UPDATE jobs SET updated=1,state='completed' WHERE id=?", (job_id,))
+        (ledger.directory / "linked").symlink_to(outside, target_is_directory=True)
+        (ledger.directory / "linkedfile").mkdir()
+        reference = ledger.directory / "linkedfile" / "ordinary.pdf"
+        reference.symlink_to(target)
+        self.station.cleanup()
+        self.assertTrue(reference.is_symlink())
+        self.assertTrue((ledger.directory / "linked").is_symlink())
+        self.assertEqual(target.read_bytes(), PDF)
+
     def test_standalone_list_fronts_recover_with_no_deck_or_snapshot(self):
         self.client.job.update(deckId=None, mode="adhoc", deckName="Friday proxy replacements", source=None, target=None,
                                list={"name": "Friday proxy replacements", "textHash": "f" * 64})
