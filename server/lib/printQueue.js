@@ -16,7 +16,7 @@ import { FOIL_PROFILES, LEGACY_STATION_PAPER, NEW_PRINT_PAPER_SIZES, NEW_PRINT_P
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = dirname(process.env.DB_PATH || join(here, '..', 'data', 'cardlistcompare.db'));
 export const PRINT_JOBS_DIR = process.env.PRINT_JOBS_DIR || join(dataDir, 'print-jobs');
-export const PRINT_RETENTION_DAYS = 7;
+export const PRINT_RETENTION_DAYS = 1;
 export const MAX_PRINT_JOB_BYTES = 2 * 1024 * 1024 * 1024;
 // A six-card layout can have 42 back-side packets and a separate ordinary PDF.
 export const MAX_PRINT_ARTIFACTS = 43;
@@ -34,15 +34,22 @@ const NEVER_EXPIRE = ['preparing', 'queued', 'backs_pending', ...ACTIVE_STATES];
 let workerActive = false;
 let timer;
 let lastClaim = Promise.resolve();
-let activeAlternateReviews = 0;
+const activeAlternateReviews = [];
 const controllers = new Map();
 const now = () => new Date().toISOString();
-const retentionExpiry = () => new Date(Date.now() + PRINT_RETENTION_DAYS * 86400000).toISOString();
+const retentionExpiry = (generatedAt = now()) => new Date(Date.parse(generatedAt) + PRINT_RETENTION_DAYS * 86400000).toISOString();
 const leaseExpiry = () => new Date(Date.now() + LEASE_MS).toISOString();
 const json = value => JSON.stringify(value);
 const parse = value => JSON.parse(value || 'null');
 const jobDir = id => join(PRINT_JOBS_DIR, id);
 const retainedArtworkDir = userId => join(dataDir, 'manasync-artwork', String(userId));
+
+// Older jobs may have a seven-day deadline, or none after parking a back.
+// Keep earlier expirations and never restart the clock on print completion.
+function artifactExpiry(row, manifest = parse(row.manifest_json)) {
+  const deadline = retentionExpiry(manifest?.generatedAt || row.updated_at);
+  return row.expires_at && Date.parse(row.expires_at) < Date.parse(deadline) ? row.expires_at : deadline;
+}
 
 export function printCapabilities(userId) {
   const token = process.env.PRINT_STATION_TOKEN || '';
@@ -128,11 +135,21 @@ function artifactRecord(row, artifact, station) {
 function alternateLayoutOf(row, plan) {
   return row.source_job_id ? { id: row.source_job_id, manifestSha256: plan.sourceManifestSha256 } : undefined;
 }
+function stationReceiptState(row) {
+  // The native station can reconnect after an expired PDF, particularly
+  // after its owner canceled a saved back. Report only settled outcomes.
+  if (!row.station_id || !row.completed_at) return null;
+  const steps = readSteps(row);
+  if (!steps.length || steps.some(step => ['submitting', 'submitted', 'uncertain'].includes(step.state))) return null;
+  if (steps.every(finishedStep)) return settledPrintState(row, steps);
+  return steps.some(step => step.state === 'failed') ? 'failed' : null;
+}
 export function formatPrintJob(row, station = false) {
   const plan = parse(row.plan_json), manifest = parse(row.manifest_json);
   const publicPlan = publicPrintPlan(plan);
   const value = {
-    id: row.id, state: row.state, mode: plan.mode, deckId: row.tracked_deck_id, deckName: plan.deckName,
+    id: row.id, state: station && row.state === 'expired' ? stationReceiptState(row) || 'expired' : row.state,
+    mode: plan.mode, deckId: row.tracked_deck_id, deckName: plan.deckName,
     requesterId: row.user_id, totalCopies: plan.totalCopies, artSource: plan.artSource,
     registrationMarks: plan.registrationMarks !== false,
     ...(plan.dahleAlignmentMarks === true ? { dahleAlignmentMarks: true } : {}),
@@ -145,10 +162,15 @@ export function formatPrintJob(row, station = false) {
     ...(row.source_job_id ? { alternateLayoutOf: alternateLayoutOf(row, plan),
       ...(plan.mode !== 'tokens' ? { confirmationJobId: plan.confirmationJobId || row.source_job_id } : {}) } : {}),
     ...(plan.sheetPacking ? { sheetPacking: plan.sheetPacking, requiresMixedPrintSheets: true } : {}),
-    createdAt: row.created_at, updatedAt: row.updated_at, expiresAt: row.expires_at,
+    createdAt: row.created_at, updatedAt: row.updated_at,
+    expiresAt: NEVER_EXPIRE.includes(row.state) || row.state === 'expired' ? row.expires_at : artifactExpiry(row, manifest),
+    ...(station && manifest?.generatedAt ? { generatedAt: manifest.generatedAt } : {}),
     queueOnReady: !!row.queue_requested, error: row.error, proxyStagingError: row.proxy_staging_error || null, progress: parse(row.progress_json),
     ...printJobPaper(plan, manifest), manifestSha256: row.manifest_sha256,
-    artifacts: row.state === 'expired' ? [] : (manifest?.artifacts || []).map(artifact => artifactRecord(row, artifact, station)),
+    // A station can reconnect after cleanup to reconcile a final pass or a
+    // cancellation. It still validates immutable identity and pass metadata.
+    // No PDF download is permitted once expired, including at the station.
+    artifacts: row.state === 'expired' && !station ? [] : (manifest?.artifacts || []).map(artifact => artifactRecord(row, artifact, station)),
     ...(!station && row.state !== 'expired' && manifest?.stackDownloads ? {
       stackDownloads: manifest.stackDownloads.map(({ id, kind, label, pageCount, sheetCount, size, sha256 }) =>
         ({ id, kind, label, pageCount, sheetCount, size, sha256, downloadUrl: ownerArtifactUrl(row, id) })),
@@ -303,9 +325,9 @@ function alternateReviewedCards(copies, sourceCards, failures) {
 export async function reviewAlternatePrintLayout(userId, deckId, sourceJobId, request, signal) {
   const source = ownerJob(userId, deckId, sourceJobId);
   const { plan, layout } = buildAlternateLayout(source, alternateLayoutInput(request));
-  if (activeAlternateReviews >= 4) throw printError('Other artwork reviews are in progress. Try again shortly.', 429);
+  if (activeAlternateReviews.length >= 4) throw printError('Other artwork reviews are in progress. Try again shortly.', 429);
   const timeout = AbortSignal.timeout(90_000);
-  activeAlternateReviews++;
+  activeAlternateReviews.push(sourceJobId);
   try {
     const { copies, failures } = await inspectFrozenPrintArtwork(source, jobDir(sourceJobId), retainedArtworkDir(userId),
       signal ? AbortSignal.any([signal, timeout]) : timeout);
@@ -322,7 +344,7 @@ export async function reviewAlternatePrintLayout(userId, deckId, sourceJobId, re
   } catch (error) {
     if (timeout.aborted) throw printError('Exact artwork verification took too long. Try reviewing the layout again.', 503);
     throw error;
-  } finally { activeAlternateReviews--; }
+  } finally { activeAlternateReviews.splice(activeAlternateReviews.indexOf(sourceJobId), 1); }
 }
 
 export function createAlternatePrintLayout(userId, deckId, sourceJobId, request) {
@@ -358,6 +380,16 @@ function triggerWorker(delayMs = 10) {
   if (!timer) { timer = setTimeout(() => { timer = null; void processNextPrintJob(); }, delayMs); timer.unref?.(); }
 }
 
+function maintainPrintStorage() {
+  cleanupPrintArtifacts();
+  if (get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manasync_pending_proxy_plans'")) {
+    void import('./printJobBridge.js').then(bridge => {
+      if (!activeAlternateReviews.length && !workerActive) bridge.cleanupBridgeArtwork();
+    })
+      .catch(error => console.error('[PrintQueue] ManaSync artwork cleanup failed:', error.message));
+  }
+}
+
 export function initPrintQueue() {
   mkdirSync(PRINT_JOBS_DIR, { recursive: true });
   // A preparation can be regenerated from frozen inputs; a physical intent cannot.
@@ -366,9 +398,9 @@ export function initPrintQueue() {
     const steps = parse(row.steps_json).map(step => step.state === 'submitting' ? { ...step, state: 'uncertain', detail: 'Server restarted after submission intent' } : step);
     run("UPDATE print_jobs SET state = 'uncertain', steps_json = ?, error = ?, updated_at = ? WHERE id = ?", [json(steps), 'Submission outcome requires station reconciliation after restart', now(), row.id]);
   }
-  cleanupPrintArtifacts();
+  maintainPrintStorage();
   triggerWorker();
-  const cleanupTimer = setInterval(cleanupPrintArtifacts, 60 * 60 * 1000);
+  const cleanupTimer = setInterval(maintainPrintStorage, 60 * 60 * 1000);
   cleanupTimer.unref?.();
   return () => { clearInterval(cleanupTimer); if (timer) clearTimeout(timer); timer = null; };
 }
@@ -544,7 +576,7 @@ export async function processNextPrintJob() {
     runTransaction([{ sql: `UPDATE print_jobs SET state = ?, manifest_json = ?, manifest_sha256 = ?, steps_json = ?, workflow = ?, progress_json = NULL,
       queued_at = ?, expires_at = ?, updated_at = ?, error = ? WHERE id = ? AND state = 'preparing'`,
     params: [queued ? 'queued' : 'ready', bytes, hash, json(steps), mixed ? DEFERRED_BACKS_WORKFLOW : row.workflow, queuedAt,
-      retentionExpiry(), now(),
+      retentionExpiry(manifest.generatedAt), now(),
       row.queue_requested && !queued ? 'PDF ready; household printing authorization is no longer available' : null, row.id] },
     ...(queued ? [queuedPrintNotificationStatement(row, queuedAt)] : [])]);
     if (plan.mode !== 'tokens' && !row.source_job_id && get("SELECT name FROM sqlite_master WHERE type='table' AND name='manasync_pending_proxy_plans'")) {
@@ -572,7 +604,7 @@ export async function queuePrintJob(userId, deckId, id, assertQueuePaper = () =>
   const row = ownerJob(userId, deckId, id);
   if (row.state === 'queued') return formatPrintJob(row);
   if (row.state !== 'ready') throw printError('Only a ready PDF can be queued. Reprints require a new job.', 409);
-  if (row.expires_at <= now()) throw printError('These PDFs have expired. Prepare a new job.', 410);
+  if (artifactExpiry(row) <= now()) throw printError('These PDFs have expired. Prepare a new job.', 410);
   const paper = savedPrintJobPaper(row);
   assertStationLayout(paper);
   assertQueuePaper(paper);
@@ -582,7 +614,7 @@ export async function queuePrintJob(userId, deckId, id, assertQueuePaper = () =>
   assertCanQueue(userId);
   if (current.state === 'queued' && current.manifest_sha256 === row.manifest_sha256) return formatPrintJob(current);
   assertSamePhysicalState(row, current);
-  if (current.expires_at <= now()) throw printError('These PDFs have expired. Prepare a new job.', 410);
+  if (artifactExpiry(current) <= now()) throw printError('These PDFs have expired. Prepare a new job.', 410);
   assertQueuePaper(paper);
   files.forEach(assertUnchangedArtifact);
   const queuedAt = now();
@@ -600,7 +632,7 @@ export function cancelPrintJob(userId, deckId, id) {
     throw printError('A spooler submission may exist. Reconcile or cancel it at the print station first.', 409);
   }
   controllers.get(id)?.abort();
-  run("UPDATE print_jobs SET state = 'canceled', queue_requested = 0, updated_at = ?, completed_at = ?, expires_at = ? WHERE id = ?", [now(), now(), retentionExpiry(), id]);
+  run("UPDATE print_jobs SET state = 'canceled', queue_requested = 0, updated_at = ?, completed_at = ?, expires_at = ? WHERE id = ?", [now(), now(), artifactExpiry(row), id]);
   return getOwnedPrintJob(userId, deckId, id);
 }
 
@@ -631,7 +663,7 @@ export function requestPrintCancellation(row, scope = 'all') {
     const finalState = scope === 'backs' && ['ready', 'queued', 'submitting', 'submitted', 'uncertain'].includes(row.state) ? row.state : state;
     run('UPDATE print_jobs SET state = ?, steps_json = ?, back_request_json = NULL, cancel_requested = NULL, cancel_request_id = NULL, queue_requested = ?, updated_at = ?, completed_at = ?, expires_at = ? WHERE id = ?',
       [finalState, json(steps), scope === 'all' ? 0 : row.queue_requested, now(), PRINT_TERMINAL_STATES.includes(finalState) ? now() : row.completed_at,
-        PRINT_TERMINAL_STATES.includes(finalState) ? retentionExpiry() : row.expires_at, row.id]);
+        PRINT_TERMINAL_STATES.includes(finalState) ? artifactExpiry(row) : row.expires_at, row.id]);
   }
   return formatPrintJob(get('SELECT * FROM print_jobs WHERE id = ?', [row.id]));
 }
@@ -682,7 +714,7 @@ function assertSamePhysicalState(old, current) {
 }
 
 function assertArtifactAvailable(row) {
-  if (!row.manifest_json || row.state === 'expired' || (!NEVER_EXPIRE.includes(row.state) && row.expires_at && row.expires_at <= now())) throw printError('PDF is unavailable or expired', 410);
+  if (!row.manifest_json || row.state === 'expired' || (!NEVER_EXPIRE.includes(row.state) && artifactExpiry(row) <= now())) throw printError('PDF is unavailable or expired', 410);
 }
 
 export async function verifiedPrintArtifact(row, artifactId, includeStackDownloads = false) {
@@ -749,7 +781,7 @@ async function verifyStationArtifact(row, artifactId, isolateUnclaimed = false) 
     if (isolateUnclaimed && neverClaimed(row)) {
       const at = now();
       runTransaction([{ sql: "UPDATE print_jobs SET state = 'failed', queue_requested = 0, error = ?, updated_at = ?, completed_at = ?, expires_at = ? WHERE id = ?",
-        params: [`${failure} No print pass was submitted. Prepare a new batch to print it.`, at, at, retentionExpiry(), row.id] }]);
+        params: [`${failure} No print pass was submitted. Prepare a new batch to print it.`, at, at, artifactExpiry(row), row.id] }]);
       return null;
     }
     if (['queued', 'backs_pending', ...ACTIVE_STATES].includes(row.state)) {
@@ -781,9 +813,27 @@ function removeExpiredFiles(id) {
 
 function expirePrintArtifacts(row) {
   if (row.state !== 'expired') {
+    if (row.cancel_requested || row.back_request_json || (row.station_id && stationReceiptState(row) !== row.state)
+      || readSteps(row).some(step => ['submitting', 'submitted', 'uncertain'].includes(step.state))) {
+      throw printError('Reconcile the pending station request before removing print artifacts', 409);
+    }
+    if (activeAlternateReviews.includes(row.id) || get("SELECT 1 FROM print_jobs WHERE state='preparing' AND source_job_id=? LIMIT 1", [row.id])) {
+      throw printError('Keep these files until the alternate layout finishes', 409);
+    }
+    if (needsPrintStaging(row)) throw printError('Keep these files until ManaSync staging completes', 409);
     transaction(() => run("UPDATE print_jobs SET state = 'expired', updated_at = ? WHERE id = ?", [now(), row.id]));
   }
   removeExpiredFiles(row.id);
+}
+
+function needsPrintStaging(row) {
+  if (row.proxy_staging_error) return true;
+  // A restart may interrupt staging after the manifest commits. The retry
+  // worker still needs these local source files until staging is durable.
+  if (!row.manifest_json || row.source_job_id || !['ready', 'completed'].includes(row.state)
+    || parse(row.plan_json)?.mode === 'tokens') return false;
+  return !!get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manasync_pending_proxy_plans'")
+    && !get('SELECT 1 FROM manasync_print_items WHERE user_id = ? AND print_job_id = ? LIMIT 1', [row.user_id, row.id]);
 }
 
 export function expireOwnedPrintArtifacts(userId, deckId, id) {
@@ -804,9 +854,10 @@ export function cleanupPrintArtifacts() {
   } catch (error) {
     if (error.code !== 'ENOENT') console.error('[PrintQueue] Could not check expired PDF directories:', error.code || error.message);
   }
-  for (const row of all("SELECT id, state FROM print_jobs WHERE state != 'expired' AND datetime(COALESCE(expires_at, datetime(updated_at, '+7 days'))) <= datetime('now')")) {
-    if (NEVER_EXPIRE.includes(row.state)) continue;
-    try { expirePrintArtifacts(row); }
+  for (const row of all("SELECT * FROM print_jobs WHERE state IN ('ready','completed','canceled','failed')")) {
+    try {
+      if (artifactExpiry(row) <= now()) expirePrintArtifacts(row);
+    }
     catch (error) { console.error('[PrintQueue] Could not expire batch:', error.message); }
   }
   const retained = all("SELECT manifest_json FROM print_jobs WHERE manifest_json IS NOT NULL AND state != 'expired'")
@@ -1101,7 +1152,7 @@ function preparePrintReport(id, event) {
   return { row, artifactId, commit: () => {
     runTransaction([
       { sql: `UPDATE print_jobs SET state = ?, steps_json = ?, error = ?, lease_expires_at = ?, updated_at = ?, completed_at = ?, expires_at = ?, back_request_json = ?, cancel_requested = ?, cancel_request_id = ? WHERE id = ?`,
-        params: [state, json(steps), error, leaseExpiry(), now(), PRINT_TERMINAL_STATES.includes(state) ? now() : row.completed_at, state === 'backs_pending' ? null : PRINT_TERMINAL_STATES.includes(state) ? retentionExpiry() : row.expires_at, backRequest, cancellation, cancellationId, id] },
+        params: [state, json(steps), error, leaseExpiry(), now(), PRINT_TERMINAL_STATES.includes(state) ? now() : row.completed_at, state === 'backs_pending' ? null : PRINT_TERMINAL_STATES.includes(state) ? artifactExpiry(row) : row.expires_at, backRequest, cancellation, cancellationId, id] },
       { sql: 'INSERT INTO print_job_events (job_id, event_id, request_hash, event_json, created_at) VALUES (?, ?, ?, ?, ?)',
         params: [id, event.eventId, eventHash, json({ ...event, claimToken: undefined }), now()] },
     ]);

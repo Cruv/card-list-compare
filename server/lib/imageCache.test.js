@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, truncateSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, truncateSync, utimesSync, existsSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_IMAGE_BYTES } from './imageValidation.js';
@@ -39,6 +39,34 @@ describe('exact printing cache keys', () => {
 });
 
 describe('bounded disk cache reads', () => {
+  it('leaves unrelated PNGs and symlinks in the cache directory untouched', () => {
+    const path = join(dir, 'artwork.png'), link = join(dir, 'm10_147.png');
+    writeFileSync(path, 'ordinary');
+    utimesSync(path, 0, 0);
+    symlinkSync(path, link);
+    expect(cache.cleanExpiredImages().deletedCount).toBe(0);
+    expect(cache.enforceSizeLimit(1 / 1024 / 1024).evictedCount).toBe(0);
+    expect(existsSync(path) && existsSync(link)).toBe(true);
+  });
+  it('evicts by last use without renewing the 24-hour cache deadline', () => {
+    const hours = 3600 * 1000;
+    const older = join(dir, cache.cacheImage('m10', '146', null, Buffer.from('a')));
+    const newer = join(dir, cache.cacheImageByName('Sol Ring', null, Buffer.from('b')));
+    const expired = join(dir, cache.cacheReviewedImage('printed', Buffer.from('c')));
+    const timestamp = new Date(Date.now() - 23 * hours);
+    utimesSync(older, timestamp, timestamp);
+    const modified = statSync(older).mtimeMs;
+    utimesSync(newer, new Date(Date.now() - hours), new Date(Date.now() - hours));
+    utimesSync(expired, new Date(), new Date(Date.now() - 24 * hours));
+    expect(cache.getCachedImage('m10', '146')).toEqual(Buffer.from('a'));
+    expect(statSync(older).mtimeMs).toBeCloseTo(modified, 2);
+    expect(cache.getCachedReviewedImage('printed')).toBeNull();
+    expect(cache.cleanExpiredImages()).toEqual({ deletedCount: 1, freedBytes: 1 });
+    expect(existsSync(expired)).toBe(false);
+    expect(cache.enforceSizeLimit(1 / 1024 / 1024)).toEqual({ evictedCount: 1, freedBytes: 1 });
+    expect(existsSync(newer)).toBe(false);
+    expect(existsSync(older)).toBe(true);
+  });
   it('rejects oversized exact-printing and name-cache files before reading them into memory', () => {
     for (const filename of [cache.buildCacheKey('m10', '146'), cache.buildNameCacheKey('Lightning Bolt')]) {
       const path = join(dir, filename);

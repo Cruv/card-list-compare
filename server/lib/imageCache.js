@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { mkdirSync, existsSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync, utimesSync } from 'fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, unlinkSync, utimesSync } from 'fs';
 
 import { MAX_IMAGE_BYTES } from './imageValidation.js';
 
@@ -15,6 +15,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DB_PATH = process.env.DB_PATH || join(__dirname, '..', 'data', 'cardlistcompare.db');
 const DATA_DIR = dirname(DB_PATH);
 const CACHE_DIR = process.env.IMAGE_CACHE_DIR || join(DATA_DIR, 'image-cache');
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** Initialize the cache directory. Call at server startup. */
 export function initImageCache() {
@@ -64,9 +65,11 @@ function readImage(key, maxBytes) {
   const filePath = join(CACHE_DIR, key);
   if (!existsSync(filePath)) return null;
   try {
-    if (statSync(filePath).size > Math.min(maxBytes, MAX_IMAGE_BYTES)) return null;
-    const now = new Date();
-    utimesSync(filePath, now, now);
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.size > Math.min(maxBytes, MAX_IMAGE_BYTES)
+      || Date.now() - stat.mtimeMs >= CACHE_TTL_MS) return null;
+    // Reads affect LRU order only. Never extend the download's 24-hour lifetime.
+    utimesSync(filePath, new Date(), stat.mtimeMs / 1000);
     return readFileSync(filePath);
   } catch {
     return null;
@@ -110,6 +113,15 @@ export function cacheReviewedImage(sourceIdentity, buffer) {
   return writeImage(reviewedImageKey(sourceIdentity), buffer);
 }
 
+// Automatic eviction is restricted to CLC cache entries. Do not follow
+// symlinks or sweep arbitrary PNGs when a custom cache path is configured.
+function cachedFiles() {
+  if (!lstatSync(CACHE_DIR).isDirectory()) return [];
+  const key = /^(?:reviewed-v1-[a-f0-9]{64}|_name_[a-z0-9_]+|[a-z0-9]+_[a-zA-Z0-9_~-]+)\.png$/;
+  return readdirSync(CACHE_DIR, { withFileTypes: true })
+    .filter(entry => entry.isFile() && key.test(entry.name)).map(entry => entry.name);
+}
+
 /**
  * Enforce the size cap by evicting least-recently-used files.
  * @param {number} maxMb — max cache size in MB (0 = unlimited)
@@ -121,12 +133,11 @@ export function enforceSizeLimit(maxMb) {
   const maxBytes = maxMb * 1024 * 1024;
   let files;
   try {
-    files = readdirSync(CACHE_DIR)
-      .filter(f => f.endsWith('.png'))
+    files = cachedFiles()
       .map(f => {
         const p = join(CACHE_DIR, f);
         const stat = statSync(p);
-        return { name: f, path: p, size: stat.size, mtimeMs: stat.mtimeMs };
+        return { path: p, size: stat.size, lastUse: Math.max(stat.atimeMs, stat.mtimeMs) };
       });
   } catch {
     return { evictedCount: 0, freedBytes: 0 };
@@ -135,8 +146,7 @@ export function enforceSizeLimit(maxMb) {
   const totalSize = files.reduce((sum, f) => sum + f.size, 0);
   if (totalSize <= maxBytes) return { evictedCount: 0, freedBytes: 0 };
 
-  // Sort by mtime ascending (oldest first = least recently used)
-  files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  files.sort((a, b) => a.lastUse - b.lastUse);
 
   let evictedCount = 0;
   let freedBytes = 0;
@@ -156,23 +166,21 @@ export function enforceSizeLimit(maxMb) {
 }
 
 /**
- * Delete cached images older than maxAgeDays (by mtime).
- * @param {number} [maxAgeDays=30]
+ * Delete cached images 24 hours after download, regardless of access time.
  * @returns {{ deletedCount: number, freedBytes: number }}
  */
-export function cleanExpiredImages(maxAgeDays = 30) {
-  const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
+export function cleanExpiredImages() {
   const now = Date.now();
   let deletedCount = 0;
   let freedBytes = 0;
 
   try {
-    const files = readdirSync(CACHE_DIR).filter(f => f.endsWith('.png'));
+    const files = cachedFiles();
     for (const f of files) {
       const p = join(CACHE_DIR, f);
       try {
-        const stat = statSync(p);
-        if (now - stat.mtimeMs > maxAgeMs) {
+        const stat = lstatSync(p);
+        if (stat.isFile() && now - stat.mtimeMs >= CACHE_TTL_MS) {
           unlinkSync(p);
           deletedCount++;
           freedBytes += stat.size;

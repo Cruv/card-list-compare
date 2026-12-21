@@ -445,6 +445,47 @@ def check_update(config):
             "message": "A newer published companion bundle is available" if newer else "No newer published companion bundle"}
 
 
+def _prune_superseded_bundles(config, arch):
+    """Best effort after selection, with both worker and manager locks still held."""
+    try:
+        assert_idle(config)
+        root = managed_root(config)
+        versions = root / "versions"
+        if versions.is_symlink() or not shutil.rmtree.avoids_symlink_attacks:
+            return
+        current, previous = selected(root), selected(root, "previous")
+        if not current or not previous or current == previous:
+            return
+        for value in (current, previous):
+            if (versions / value).is_symlink():
+                return
+            verify_bundle(versions / value, value, arch)
+        # A failed update can leave a staged newer build. Only consider bundles
+        # older than both known-good selections, never a running interpreter.
+        oldest = min(tuple(map(int, value.split("."))) for value in (current, previous))
+        installed = json.loads((root / "installation.json").read_text())
+        protected = [Path(item).expanduser().resolve() for item in (
+            __file__, sys.executable, installed["configPath"], config["state_dir"], config["station_token_file"])]
+        for candidate in versions.iterdir():
+            if not VERSION.fullmatch(candidate.name) or candidate.is_symlink() or not candidate.is_dir():
+                continue
+            if tuple(map(int, candidate.name.split("."))) >= oldest:
+                continue
+            if any(path.is_relative_to(candidate.resolve()) for path in protected):
+                continue
+            try:
+                if (candidate / "bundle-manifest.json").is_symlink():
+                    continue
+                verify_bundle(candidate, candidate.name, arch)
+                shutil.rmtree(candidate)
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                # Skip unknown/modified installs and retry cleanup next upgrade.
+                continue
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        # Failure to reclaim space must never turn a completed activation into a retry.
+        return
+
+
 def activate_bundle(config, directory, expected_version, expected_arch):
     assert_workflow_compatible(config, expected_version)
     root = managed_root(config)
@@ -465,6 +506,7 @@ def activate_bundle(config, directory, expected_version, expected_arch):
     if current:
         select(root, current, "previous")
     select(root, metadata["version"])
+    _prune_superseded_bundles(config, expected_arch)
     return {**managed_status(config), "restartNeeded": True}
 
 
@@ -609,6 +651,7 @@ def install_bundle(bundle, config_path=DEFAULT_CONFIG, load_agent=True, launch_a
             with plist.open("wb") as stream:
                 plistlib.dump(data, stream)
             os.chmod(plist, 0o600)
+            _prune_superseded_bundles(config, metadata["architecture"])
     finally:
         ledger.db.close()
     if load_agent:

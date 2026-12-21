@@ -21,7 +21,6 @@ const DOWNLOADS_DIR = process.env.DOWNLOADS_DIR || join(DATA_DIR, 'downloads');
 const MAX_JOBS_PER_USER = 2;
 const MAX_QUEUE_DEPTH = 20;
 const ZIP_EXPIRY_HOURS = 24;
-const IMAGE_CACHE_MAX_DAYS = 30;
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 
 let workerActive = false;
@@ -328,8 +327,7 @@ function runCleanup() {
       }
     } catch { /* ignore if dir doesn't exist */ }
 
-    // Clean expired cached images (30 days by mtime)
-    const { deletedCount: expiredImages } = cleanExpiredImages(IMAGE_CACHE_MAX_DAYS);
+    const { deletedCount: expiredImages } = cleanExpiredImages();
 
     // Enforce image cache size cap
     const maxCacheMb = getMaxCacheMb();

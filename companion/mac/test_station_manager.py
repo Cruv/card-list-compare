@@ -259,6 +259,40 @@ class ManagerTests(unittest.TestCase):
                 manager.activate_bundle(self.config, candidate, "2.0.0", manager.architecture())
         self.assertEqual(manager.selected(self.root / "app"), "1.0.0")
 
+    def test_only_verified_superseded_versions_are_pruned_after_activation(self):
+        self.install()
+        versions = self.root / "app" / "versions"
+        arch = manager.architecture()
+        manager.activate_bundle(self.config, self.bundle("1.1.0"), "1.1.0", arch)
+        self.assertTrue((versions / "1.0.0").exists())
+        self.bundle("0.1.0", where=versions / "0.1.0")
+        (versions / "0.1.0" / "extra").write_text("retain")
+        link = self.bundle("0.2.0")
+        (versions / "0.2.0").symlink_to(link, target_is_directory=True)
+        self.bundle("1.8.0", where=versions / "1.8.0")
+        before = list(self.ledger.db.iterdump())
+        manager.activate_bundle(self.config, self.bundle("1.2.0"), "1.2.0", arch)
+        self.assertFalse((versions / "1.0.0").exists())
+        self.assertEqual(manager.selected(versions.parent), "1.2.0")
+        self.assertEqual(manager.selected(versions.parent, "previous"), "1.1.0")
+        for name in ("1.1.0", "1.2.0", "1.8.0"):
+            manager.verify_bundle(versions / name, name, arch)
+        self.assertTrue((versions / "0.1.0" / "extra").exists())
+        self.assertTrue((versions / "0.2.0").is_symlink())
+        manager.verify_bundle(link, "0.2.0", arch)
+        self.assertEqual(before, list(self.ledger.db.iterdump()))
+
+    def test_cleanup_failure_never_reverts_a_successful_activation(self):
+        self.install()
+        arch = manager.architecture()
+        manager.activate_bundle(self.config, self.bundle("1.1.0"), "1.1.0", arch)
+        with mock.patch.object(manager.shutil, "rmtree", side_effect=PermissionError("denied")) as remove:
+            result = manager.activate_bundle(self.config, self.bundle("1.2.0"), "1.2.0", arch)
+            remove.assert_called_once_with(self.root / "app" / "versions" / "1.0.0")
+        self.assertTrue(result["restartNeeded"])
+        self.assertEqual(result["currentVersion"], "1.2.0")
+        self.assertEqual(result["previousVersion"], "1.1.0")
+
     def test_selection_failure_keeps_complete_old_pointer(self):
         self.install()
         candidate = self.bundle("2.0.0")

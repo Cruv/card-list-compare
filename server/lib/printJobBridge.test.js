@@ -118,7 +118,7 @@ function request(router, method, url, token) {
 }
 
 describe('native print job artwork bridge', () => {
-  it('groups exact cards and both actual art faces deterministically without confirming or acquiring', () => {
+  it('groups exact cards and both actual art faces deterministically without confirming or acquiring', async () => {
     const first = stage(), second = stage();
     expect(first.replayed).toBe(false);
     expect(second.replayed).toBe(true);
@@ -129,8 +129,8 @@ describe('native print job artwork bridge', () => {
     expect(paired).toMatchObject({ printJobId: jobId, confirmed: 0, remaining: 2,
       card: { scryfallId: printingId, oracleId, setCode: 'znr', collectorNumber: '111' },
       artwork: { front: { sha256: hash(PNG), source: 'saved-mpc' }, back: { identifier: 'custom-back-selection' } } });
-    expect(artwork.ownedQueueArtwork(1, paired.id, 'front').bytes).toEqual(PNG);
-    expect(artwork.ownedQueueArtwork(1, paired.id, 'back').bytes).toEqual(distinctPng('back'));
+    expect((await artwork.ownedQueueArtwork(1, paired.id, 'front')).bytes).toEqual(PNG);
+    expect((await artwork.ownedQueueArtwork(1, paired.id, 'back')).bytes).toEqual(distinctPng('back'));
     expect(bridge.listQueue(1).every(item => item.operations.length === 0)).toBe(true);
     expect(db.get('SELECT state FROM print_jobs WHERE id = ?', [jobId]).state).toBe('ready');
     expect(fetch).not.toHaveBeenCalled();
@@ -148,18 +148,18 @@ describe('native print job artwork bridge', () => {
     expect(replay.replayed).toBe(true);
     expect(replay.items.map(item => item.id)).toEqual(first.items.map(item => item.id));
     const paired = replay.items.find(item => item.quantity === 2);
-    expect(artwork.ownedQueueArtwork(1, paired.id, 'back').bytes).toEqual(distinctPng('back'));
+    expect((await artwork.ownedQueueArtwork(1, paired.id, 'back')).bytes).toEqual(distinctPng('back'));
     await connect();
     expect((await confirm(paired.id)).status).toBe('reported');
   });
 
-  it('rejects other users, missing faces and new staging after source expiry', () => {
+  it('rejects other users, missing faces and new staging after source expiry', async () => {
     expect(() => artwork.stagePrintJob(2, jobId)).toThrow('Print job not found');
     const first = stage();
-    expect(() => artwork.ownedQueueArtwork(2, first.items[0].id, 'front')).toThrow('Artwork not found');
+    await expect(artwork.ownedQueueArtwork(2, first.items[0].id, 'front')).rejects.toThrow('Artwork not found');
     const ordinary = first.items.find(item => !item.artwork.back);
-    expect(() => artwork.ownedQueueArtwork(1, ordinary.id, 'back')).toThrow('Artwork not found');
-    expect(() => artwork.ownedQueueArtwork(1, ordinary.id, '../front')).toThrow('face not found');
+    await expect(artwork.ownedQueueArtwork(1, ordinary.id, 'back')).rejects.toThrow('Artwork not found');
+    await expect(artwork.ownedQueueArtwork(1, ordinary.id, '../front')).rejects.toThrow('face not found');
     db.run('DELETE FROM manasync_print_items');
     rmSync(artwork.BRIDGE_ARTWORK_DIR, { recursive: true });
     rmSync(join(dir, 'jobs', jobId), { recursive: true });

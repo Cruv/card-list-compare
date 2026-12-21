@@ -2013,15 +2013,58 @@ describe('station submission, manual refeed, and ambiguity', () => {
 });
 
 describe('print storage, deletion, and durable transactions', () => {
-  it('expires ready artifacts after seven days while retaining manifests and active jobs', async () => {
-    const old = await ready(), active = await ready({ queueOnReady: true });
-    db.run("UPDATE print_jobs SET expires_at = '2000-01-01T00:00:00.000Z'");
+  it('expires ready artifacts 24 hours after generation including legacy deadlines, keeping plans, manifests and active jobs', async () => {
+    const old = await ready(), active = await ready({ queueOnReady: true }), fresh = await ready();
+    const generated = Date.parse(queue.ownedPrintManifest(1, 1, old.id).generatedAt);
+    expect(Date.parse(old.expiresAt)).toBe(generated + 86400000);
+    expect(queue.printCapabilities(1).retentionDays).toBe(1);
+    const manifest = JSON.stringify({ ...queue.ownedPrintManifest(1, 1, old.id), generatedAt: new Date(generated - 86400000).toISOString() });
+    db.run('UPDATE print_jobs SET manifest_json=?,manifest_sha256=?,expires_at=? WHERE id=?',
+      [manifest, hash(manifest), new Date(generated + 6 * 86400000).toISOString(), old.id]);
+    db.run("UPDATE print_jobs SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id=?", [active.id]);
+    const plan = db.get('SELECT plan_json FROM print_jobs WHERE id=?', [old.id]);
+    await expect(queue.queuePrintJob(1, 1, old.id)).rejects.toMatchObject({ status: 410 });
+    await expect(queue.ownedPrintArtifact(1, 1, old.id, 'fronts')).rejects.toMatchObject({ status: 410 });
     queue.cleanupPrintArtifacts();
     expect(queue.getOwnedPrintJob(1, 1, old.id).state).toBe('expired');
-    expect(queue.ownedPrintManifest(1, 1, old.id).jobId).toBe(old.id);
+    expect(queue.ownedPrintManifest(1, 1, old.id)).toEqual(JSON.parse(manifest));
+    expect(db.get('SELECT plan_json FROM print_jobs WHERE id=?', [old.id])).toEqual(plan);
     expect(existsSync(join(dir, 'jobs', old.id))).toBe(false);
     expect(queue.getOwnedPrintJob(1, 1, active.id).state).toBe('queued');
     expect(existsSync(join(dir, 'jobs', active.id))).toBe(true);
+    expect(queue.getOwnedPrintJob(1, 1, fresh.id).state).toBe('ready');
+    expect(existsSync(join(dir, 'jobs', fresh.id))).toBe(true);
+  });
+  it('retains source artwork while ManaSync staging is interrupted or failed', async () => {
+    const job = await ready();
+    const bridge = await import('../lib/manasyncBridge.js');
+    bridge.initBridgeSchema();
+    db.run("UPDATE print_jobs SET expires_at = '2000-01-01'");
+    queue.cleanupPrintArtifacts();
+    expect(queue.getOwnedPrintJob(1, 1, job.id).state).toBe('ready');
+    db.run("UPDATE print_jobs SET proxy_staging_error = 'retry pending'");
+    queue.cleanupPrintArtifacts();
+    expect(() => queue.expireOwnedPrintArtifacts(1, 1, job.id)).toThrow('ManaSync staging');
+    expect(existsSync(join(dir, 'jobs', job.id))).toBe(true);
+    db.run("INSERT INTO manasync_print_items (id,user_id,print_job_id,card_json,quantity,created_at) VALUES ('fixture',1,?,'{}',1,'2026-01-01')", [job.id]);
+    db.run("UPDATE print_jobs SET proxy_staging_error = NULL");
+    queue.cleanupPrintArtifacts();
+    expect(queue.getOwnedPrintJob(1, 1, job.id).state).toBe('expired');
+    expect(existsSync(join(dir, 'jobs', job.id))).toBe(false);
+  });
+  it('keeps an expired source during alternate preparation and a station job missing final receipts', async () => {
+    const source = await ready(), station = await ready({ queueOnReady: true }), alternate = await create();
+    expect((await queue.claimPrintJob()).id).toBe(station.id);
+    db.run("UPDATE print_jobs SET source_job_id=? WHERE id=?", [source.id, alternate.job.id]);
+    db.run("UPDATE print_jobs SET state='completed', completed_at=updated_at WHERE id=?", [station.id]);
+    db.run("UPDATE print_jobs SET expires_at = '2000-01-01'");
+    queue.cleanupPrintArtifacts();
+    expect(existsSync(join(dir, 'jobs', source.id))).toBe(true);
+    expect(existsSync(join(dir, 'jobs', station.id))).toBe(true);
+    db.run("UPDATE print_jobs SET state='failed' WHERE id=?", [alternate.job.id]);
+    queue.cleanupPrintArtifacts();
+    expect(existsSync(join(dir, 'jobs', source.id))).toBe(false);
+    expect(existsSync(join(dir, 'jobs', station.id))).toBe(true);
   });
   it.each(['owner', 'retention'])('keeps original PDFs and receipts when the %s expiry write is rejected', async source => {
     const job = await ready({ queueOnReady: true });
@@ -2066,15 +2109,25 @@ describe('print storage, deletion, and durable transactions', () => {
     expect(existsSync(directory(active.id))).toBe(true);
     expect(db.get('SELECT * FROM print_jobs WHERE id = ?', [active.id])).toEqual(activeBefore);
   });
-  it('refreshes retention after a long queued job finishes and retains its exact generator runtime', async () => {
+  it('protects a long queued job until completion, then releases its expired PDFs and runtime without resetting the deadline', async () => {
     await ready({ queueOnReady: true }); const job = await queue.claimPrintJob();
+    expect(job.generatedAt).toBe(queue.ownedPrintManifest(1, 1, job.id).generatedAt);
     db.run("UPDATE print_jobs SET created_at = '2000-01-01T00:00:00.000Z', expires_at = '2000-01-08T00:00:00.000Z'");
+    queue.cleanupPrintArtifacts(); await Promise.resolve();
+    expect(existsSync(join(dir, 'jobs', job.id))).toBe(true);
+    expect(services.prunePrintGenerator).toHaveBeenLastCalledWith({ retainVersions: ['immutable-runtime-version'] });
     await report(job, 'submitting', ordinary()); await report(job, 'submitted', ordinary({ spoolerId: 'Epson-1' }));
     const completed = (await report(job, 'completed', ordinary({ spoolerId: 'Epson-1' }))).job;
-    expect(Date.parse(completed.expiresAt)).toBeGreaterThan(Date.now() + 6 * 86400000);
+    expect(Date.parse(completed.expiresAt)).toBeLessThan(Date.now());
     queue.cleanupPrintArtifacts(); await Promise.resolve();
-    expect(queue.getOwnedPrintJob(1, 1, job.id).state).toBe('completed');
-    expect(services.prunePrintGenerator).toHaveBeenLastCalledWith({ retainVersions: ['immutable-runtime-version'] });
+    expect(queue.getOwnedPrintJob(1, 1, job.id).state).toBe('expired');
+    expect(queue.getOwnedPrintJob(1, 1, job.id).artifacts).toEqual([]);
+    const receipt = queue.stationPrintJob(job.id);
+    expect(queue.formatPrintJob(receipt, true)).toMatchObject({
+      state: 'completed', claimToken: job.claimToken, artifacts: job.artifacts, steps: completed.steps,
+    });
+    await expect(queue.stationPrintArtifact(receipt, 'fronts')).rejects.toMatchObject({ status: 410 });
+    expect(services.prunePrintGenerator).toHaveBeenLastCalledWith({ retainVersions: [] });
   });
   it('enforces total storage quota before a worker or image download begins', async () => {
     mkdirSync(join(dir, 'jobs'), { recursive: true });

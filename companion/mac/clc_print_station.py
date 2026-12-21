@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import json
@@ -35,6 +36,7 @@ LOCAL_CUPS_SERVER = "/private/var/run/cupsd"
 LOCAL_CUPS_PPD_DIR = "/private/etc/cups/ppd"
 MAX_DRIVER_PPD_BYTES = 8 * 1024 * 1024
 MAX_JOB_ARTIFACTS = 43
+PDF_RETENTION_DAYS = 1
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}\Z")
 SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
 OPTION = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
@@ -167,7 +169,7 @@ def load_config(path):
     config.setdefault("poll_seconds", 5)
     config.setdefault("max_pdf_bytes", 1024 * 1024 * 1024)
     config.setdefault("max_job_bytes", 2 * 1024 * 1024 * 1024)
-    config.setdefault("retention_days", 7)
+    config.setdefault("retention_days", PDF_RETENTION_DAYS)
     if not 2 <= config["poll_seconds"] <= 60:
         raise StationError("poll_seconds must be between 2 and 60")
     for name in ("max_pdf_bytes", "max_job_bytes"):
@@ -1604,12 +1606,52 @@ class Station:
         self.ledger.set_job(job_id, "failed", detail)
 
     def cleanup(self):
-        cutoff = time.time() - self.config["retention_days"] * 86400
-        for row in self.ledger.db.execute("SELECT id FROM jobs WHERE state IN ('completed','failed','canceled') AND updated<?", (cutoff,)):
-            directory = self.ledger.directory / row["id"]
-            if directory.is_dir() and not directory.is_symlink():
-                shutil.rmtree(directory)
-        # Keep job/pass/event tombstones permanently for duplicate prevention.
+        # Cap legacy retention settings without rewriting private configuration.
+        cutoff = time.time() - min(self.config["retention_days"], PDF_RETENTION_DAYS) * 86400
+        # Visit only present job folders. Permanent receipts can outlive their PDFs
+        # by years. Never infer a terminal state from age, pass dates or CUPS.
+        for directory in self.ledger.directory.iterdir():
+            job_id = directory.name
+            if (not ID.fullmatch(job_id) or job_id.lower() in {"app", "proofs"}
+                    or directory.is_symlink() or not directory.is_dir()):
+                continue
+            row = self.ledger.db.execute("SELECT state,payload,updated FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None or row["state"] not in TERMINAL:
+                continue
+            try:
+                payload = json.loads(row["payload"])
+            except ValueError:
+                continue
+            if not isinstance(payload, dict) or payload.get("id") != job_id:
+                continue
+            generated = payload.get("generatedAt")
+            if generated is not None:
+                try:
+                    stamp = datetime.datetime.fromisoformat(generated.replace("Z", "+00:00"))
+                    if stamp.tzinfo is None or stamp.timestamp() > cutoff:
+                        continue
+                except (AttributeError, ValueError, OverflowError):
+                    continue
+            # Only remove recorded PDF downloads. Leave receipts, proofs and any
+            # unfamiliar files untouched, even if they share the job directory.
+            names = {entry["artifact_id"] + ".pdf" for entry in self.ledger.passes(job_id)}
+            descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                removed = False
+                for name in names.intersection(os.listdir(descriptor)):
+                    info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    # Older servers omitted generatedAt. Both the download and
+                    # the terminal transition occurred after generation.
+                    if generated is None and min(info.st_mtime, row["updated"]) > cutoff:
+                        continue
+                    os.unlink(name, dir_fd=descriptor)
+                    removed = True
+                if removed and not os.listdir(descriptor):
+                    directory.rmdir()
+            finally:
+                os.close(descriptor)
 
 
 def dry_run(config, job):

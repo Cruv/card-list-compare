@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, readFileSync, statSync, realpathSync, existsSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, rmSync } from 'node:fs';
-import { get, run, transaction } from '../db.js';
-import { BridgeError, cardIdentity, listQueue, remote, artworkCard, connectionFor } from './manasyncBridge.js';
+import { mkdirSync, readFileSync, statSync, lstatSync, unlinkSync, realpathSync, existsSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, rmSync } from 'node:fs';
+import { all, get, run, transaction } from '../db.js';
+import { BridgeError, cardIdentity, listQueue, remote, artworkCard, connectionFor, isBridgeUserActive } from './manasyncBridge.js';
 import { ownedPrintManifest, PRINT_JOBS_DIR, assertPrintStorageCapacity } from './printQueue.js';
+import { frozenManifest, frozenScryfallCopy, recoverScryfallPreview } from './printQueueImages.js';
 import { imageFormat, MAX_IMAGE_BYTES } from './imageValidation.js';
 import { MAX_PRINT_COPIES } from './printQueuePlan.js';
 
@@ -54,6 +55,63 @@ function retainedPath(userId, image) {
   return join(BRIDGE_ARTWORK_DIR, String(userId), `${image.sha256}.${image.format}`);
 }
 
+// Published plans reference independently stored, verified ManaSync bytes.
+// A local outbox entry, attempted upload or lost response is not a receipt.
+function publishedArtwork(item, plan = item) {
+  if (plan?.status !== 'published' || !plan.account_id || !plan.remote_json) return false;
+  const remote = JSON.parse(plan.remote_json);
+  const expected = artworkCard(item, plan.account_id).proxyArtwork;
+  return remote?.source === 'clc' && remote.id === item.id && remote.sourceRef === item.print_job_id
+    && remote.quantity === item.quantity && remote.card?.proxyArtwork?.front === expected.front
+    && (remote.card.proxyArtwork.back ?? null) === (expected.back ?? null);
+}
+
+/** Prune only acknowledged, recoverable duplicates. No provider requests in maintenance. */
+export function cleanupBridgeArtwork() {
+  if (!lstatSync(BRIDGE_ARTWORK_DIR, { throwIfNoEntry: false })?.isDirectory()) return 0;
+  const cutoff = Date.now() - 86400000;
+  const candidates = new Map();
+  const items = all(`SELECT i.*, p.status, p.account_id, p.remote_json, p.last_error
+    FROM manasync_print_items i LEFT JOIN manasync_pending_proxy_plans p
+    ON p.user_id=i.user_id AND p.item_id=i.id
+    WHERE i.artwork_json IS NOT NULL ORDER BY i.user_id, i.print_job_id`);
+  let job, manifest;
+  for (const item of items) {
+    const art = JSON.parse(item.artwork_json);
+    if (!job || job.id !== item.print_job_id || job.user_id !== item.user_id) {
+      job = get('SELECT id,user_id,state,manifest_json,manifest_sha256 FROM print_jobs WHERE id=? AND user_id=?',
+        [item.print_job_id, item.user_id]);
+      manifest = null;
+    }
+    const released = job?.state === 'expired' && art.jobId === job.id && art.manifestSha256 === job.manifest_sha256
+      && Date.parse(item.created_at) <= cutoff && !item.last_error && publishedArtwork(item);
+    for (const face of art.back ? ['front', 'back'] : ['front']) {
+      const image = art[face];
+      const path = retainedPath(item.user_id, image);
+      // A single newer, offline, legacy, custom or physically active reference
+      // pins the shared file for this owner. Finish the entire scan before unlinking.
+      if (candidates.get(path) === false) continue;
+      if (!released || image.source !== 'scryfall') {
+        candidates.set(path, false);
+        continue;
+      }
+      manifest ??= frozenManifest(job);
+      const priorSize = candidates.get(path);
+      const verified = (!priorSize || priorSize === image.size) && frozenScryfallCopy(manifest, image, face);
+      candidates.set(path, verified ? image.size : false);
+    }
+  }
+  let count = 0;
+  for (const [path, size] of candidates) {
+    if (!size || !lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory()) continue;
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (!file?.isFile() || file.size !== size || file.mtimeMs > cutoff) continue;
+    unlinkSync(path);
+    count++;
+  }
+  return count;
+}
+
 function retainImage(userId, jobId, original) {
   const image = imageRecord(original, original.face);
   const target = retainedPath(userId, image);
@@ -101,12 +159,7 @@ export function stagePrintJob(userId, jobId) {
       originals: [copy.front, ...(copy.back ? [copy.back] : [])] });
   }
   const staged = [...groups.values()];
-  const missing = new Map();
-  for (const item of staged) for (const original of item.originals) {
-    const target = retainedPath(userId,original);
-    if (!existsSync(target)) missing.set(target,original.size);
-  }
-  if (missing.size) assertPrintStorageCapacity([...missing.values()].reduce((sum,bytes) => sum+bytes,0));
+  const missing = new Map(), originals = [];
   let replayed = true;
   // Image writes precede the DB commit. A failure can leave harmless hash-addressed
   // files, but cannot publish queue rows pointing at partially copied artwork.
@@ -116,8 +169,18 @@ export function stagePrintJob(userId, jobId) {
       if (previous.user_id !== userId || previous.print_job_id !== jobId || previous.card_json !== JSON.stringify(item.card)
         || previous.quantity !== item.quantity || previous.artwork_json !== JSON.stringify(item.artwork)) fail('This print job staging identity conflicts with an existing queue item.');
     } else replayed = false;
-    for (const original of item.originals) retainImage(userId, jobId, original);
+    // Reopening an acknowledged plan needs only its existing immutable queue
+    // records. Do not try to stage a second upload from expired job files.
+    if (previous && job.state === 'expired' && publishedArtwork(previous,
+      get('SELECT * FROM manasync_pending_proxy_plans WHERE user_id=? AND item_id=?', [userId,item.id]))) continue;
+    for (const original of item.originals) {
+      originals.push(original);
+      const target = retainedPath(userId,original);
+      if (!existsSync(target)) missing.set(target,original.size);
+    }
   }
+  if (missing.size) assertPrintStorageCapacity([...missing.values()].reduce((sum,bytes) => sum+bytes,0));
+  for (const original of originals) retainImage(userId, jobId, original);
   transaction(() => {
     const deck = get('SELECT id FROM tracked_decks WHERE id = ? AND user_id = ?', [job.tracked_deck_id, userId]);
     for (const item of staged) {
@@ -137,13 +200,28 @@ export function stagePrintJob(userId, jobId) {
     items: listQueue(userId).filter(item => item.printJobId === jobId) };
 }
 
-export function ownedQueueArtwork(userId, itemId, face) {
+export async function ownedQueueArtwork(userId, itemId, face) {
   if (!['front','back'].includes(face)) fail('Artwork face not found.', 404);
   const item = get('SELECT * FROM manasync_print_items WHERE id = ? AND user_id = ?', [itemId,userId]);
-  const image = item?.artwork_json && JSON.parse(item.artwork_json)[face];
+  const art = item?.artwork_json && JSON.parse(item.artwork_json);
+  const image = art?.[face];
   if (!image) fail('Artwork not found.', 404);
   const path = retainedPath(userId, image);
-  const bytes = verifiedBytes(path, image);
+  let bytes;
+  if (existsSync(path)) bytes = verifiedBytes(path, image);
+  else {
+    const job = get('SELECT id,user_id,state,manifest_json,manifest_sha256 FROM print_jobs WHERE id=? AND user_id=?',
+      [item.print_job_id,userId]);
+    if (!isBridgeUserActive(userId) || job?.state !== 'expired' || art.jobId !== job.id) fail('Saved print artwork is unavailable.', 410);
+    const manifest = frozenManifest(job, art.manifestSha256);
+    try { bytes = await recoverScryfallPreview(manifest, image, face); }
+    catch { fail('Could not recover the original artwork. Check the connection and exact printing.', 410); }
+    if (!isBridgeUserActive(userId) || !get(`SELECT 1 FROM manasync_print_items i JOIN print_jobs j
+      ON i.print_job_id=j.id AND i.user_id=j.user_id
+      WHERE i.id=? AND i.user_id=? AND i.artwork_json=? AND j.manifest_sha256=?`, [itemId,userId,item.artwork_json,art.manifestSha256])) {
+      fail('Artwork not found.', 404);
+    }
+  }
   return { bytes, contentType: mime(image.format), sha256: image.sha256 };
 }
 

@@ -31,11 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.78.2';
+const APP_VERSION = '2.79.0';
 const WHATS_NEW = [
-  'Keep Archidekt artwork, including language variants, when refreshing and printing',
-  'Choose art for extra copies without changing the deck copies beside them',
-  'Resolve name-only printings consistently across Print modes',
+  'Ready and finished PDFs expire 24 hours after generation. Saved backs stay available until resolved.',
+  'Keep your batch lists and artwork choices for regeneration after PDFs expire.',
 ];
 
 function getResetToken() {
