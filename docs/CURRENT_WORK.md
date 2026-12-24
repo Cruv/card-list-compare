@@ -6,6 +6,7 @@
 - The browser measures the stroke width of white rules text in Scryfall’s card pictures and marks thin ones. Of 1,726 cards that were not used to choose the cut-off, it marked 26: 20 of 698 borderless cards and 6 of 36 from Secret Lair, and none of 467 regular frames, 350 showcase frames or 175 tokens.
 - Toggling a card does not need another review. A batch without chosen cards keeps its request, plan and PDFs. The generator must confirm the setting of each chosen card, and a database trigger stops v2.80.1 from publishing such a batch without it.
 - December 24 checks were digital, in Chrome with a disposable copy of the app and live Scryfall pictures. No sheet was printed. The comparison sheet for Standard, Light and Medium has not been reported back yet.
+- The household server runs v2.81.0 since December 24, source `a2943f6`, image digest `sha256:fe6ffe51…26268`, and previously ran v2.79.0. The upgrade was rehearsed on an isolated copy, where v2.79.0 also opened the upgraded database. All rows in the 40 tables matched the stopped recovery point `clc-20261224T213707755079Z`. The two batches with parked backs stayed parked. The Mac companion reconnected and was not changed.
 
 ## Small white text on Dahle die-cut PDFs
 
