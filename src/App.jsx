@@ -31,9 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.79.1';
+const APP_VERSION = '2.80.0';
 const WHATS_NEW = [
-  'Saved versions now show their date and time when you compare them, so versions with the same name are easy to tell apart.',
+  'Die-cut PDFs can now thicken small white text on dark cards. Choose Light boost or Medium boost under Small white text.',
+  'The setting is off by default. Print one Standard sheet and one boosted sheet to compare them on your paper.',
 ];
 
 function getResetToken() {

@@ -9,6 +9,7 @@ export const DAHLE_A4_PRESET = 'dahle-a4-punch';
 export const DAHLE_LETTER_PRESET = 'dahle-letter-punch';
 export const isDahlePrintPreset = value => value === DAHLE_A4_PRESET || value === DAHLE_LETTER_PRESET;
 export const FOIL_PROFILES = Object.freeze(['rainbow-v1', 'surge-v1']);
+export const TEXT_PROFILES = Object.freeze(['light-v1', 'medium-v1']);
 export const PRINT_PRESETS = Object.freeze({
   [CROWNED_PRESET]: Object.freeze({ paperSize: 'a4', recipeId: 'household-crowned-a4-v2', cardsPerSheet: 9, label: 'Crowned A4 · Portrait 3×3' }),
   [CROWNED_PORTRAIT_SIX_PRESET]: Object.freeze({ paperSize: 'a4', recipeId: 'household-crowned-a4-portrait-six-v1', cardsPerSheet: 6, label: 'Crowned A4 · Portrait 3×2' }),
@@ -66,6 +67,14 @@ export function foilProfileOptions(printPreset, { foilProfile } = {}) {
   if (!FOIL_PROFILES.includes(foilProfile)) throw printError('Choose a supported foil color profile');
   if (!isDahlePrintPreset(printPreset)) throw printError('Foil color profiles require a Dahle layout');
   return { foilProfile };
+}
+
+// Thickens small light text on dark card areas so ink spread does not fill it in.
+export function textProfileOptions(printPreset, { textProfile } = {}) {
+  if (textProfile === undefined) return {};
+  if (!TEXT_PROFILES.includes(textProfile)) throw printError('Choose a supported small white text setting');
+  if (!isDahlePrintPreset(printPreset)) throw printError('Small white text settings require a Dahle layout');
+  return { textProfile };
 }
 
 export function printJobPaper(plan, manifest) {

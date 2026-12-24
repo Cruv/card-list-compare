@@ -11,7 +11,7 @@ import { generatePrintPdfs, getPrintGeneratorStatus, PRINT_RECIPES, prunePrintGe
 import { DEFERRED_BACKS_WORKFLOW, DOUBLE_FACED_FIRST, ACTIVE_PRINT_STATES, PRINT_TERMINAL_STATES, readSteps, readBackRequest, isDeferred, finishedStep, nextPrintStep, settledPrintState, workflowSummary, paperClearanceId, missingCancellationStep } from './printWorkflow.js';
 import { queuedPrintNotificationStatement } from './printQueueNotifications.js';
 import { discordPrintCommandRejection } from './discordPrintCommandAuthorization.js';
-import { FOIL_PROFILES, LEGACY_STATION_PAPER, NEW_PRINT_PAPER_SIZES, NEW_PRINT_PRESETS, PRINT_PAPER_RECIPES, PRINT_PRESETS, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, newPrintPaperSelection, printJobPaper, printPaperSelection, stationCanPrintPaper } from './printPaper.js';
+import { FOIL_PROFILES, LEGACY_STATION_PAPER, NEW_PRINT_PAPER_SIZES, NEW_PRINT_PRESETS, PRINT_PAPER_RECIPES, PRINT_PRESETS, TEXT_PROFILES, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, newPrintPaperSelection, printJobPaper, printPaperSelection, stationCanPrintPaper, textProfileOptions } from './printPaper.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = dirname(process.env.DB_PATH || join(here, '..', 'data', 'cardlistcompare.db'));
@@ -59,7 +59,7 @@ export function printCapabilities(userId) {
   return {
     stationConfigured, canQueue: !!(stationConfigured && user && !user.suspended && (user.is_admin || allowed.includes(userId))),
     recipeId: PRINT_PAPER_RECIPES.letter, paperSizes: NEW_PRINT_PAPER_SIZES,
-    printPresets: NEW_PRINT_PRESETS, foilProfiles: FOIL_PROFILES, retentionDays: PRINT_RETENTION_DAYS, maxCopies: 250,
+    printPresets: NEW_PRINT_PRESETS, foilProfiles: FOIL_PROFILES, textProfiles: TEXT_PROFILES, retentionDays: PRINT_RETENTION_DAYS, maxCopies: 250,
   };
 }
 export function requireStationToken(token) {
@@ -155,6 +155,7 @@ export function formatPrintJob(row, station = false) {
     ...(plan.dahleAlignmentMarks === true ? { dahleAlignmentMarks: true } : {}),
     ...(plan.dahleCutGuides === true ? { dahleCutGuides: true } : {}),
     ...(plan.foilProfile ? { foilProfile: plan.foilProfile } : {}),
+    ...(plan.textProfile ? { textProfile: plan.textProfile } : {}),
     printingOverrideCount: (plan.resolvedCards || []).filter(card => card.requestedScryfallId).length,
     source: publicPlan.source, target: publicPlan.target,
     ...(plan.list ? { list: publicPlan.list } : {}),
@@ -218,6 +219,7 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
   const registrationMarks = !isDahlePrintPreset(printPreset) && request.registrationMarks !== false;
   const guides = dahleGuideOptions(printPreset, request);
   const color = foilProfileOptions(printPreset, request);
+  const text = textProfileOptions(printPreset, request);
   if (typeof request.expectedPlanHash !== 'string' || !/^[a-f0-9]{64}$/.test(request.expectedPlanHash)) throw printError('Preview the print plan before creating a job');
   if (request.queueOnReady !== undefined && typeof request.queueOnReady !== 'boolean') throw printError('queueOnReady must be true or false');
   const latestId = request.expectedLatestSnapshotId;
@@ -227,7 +229,7 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
   }
   const requestHash = sha256(json({ deckId, expectedPlanHash: request.expectedPlanHash, queueOnReady: !!request.queueOnReady,
     ...(paperSize === 'letter' ? {} : { paperSize }), ...(printPreset ? { printPreset } : {}),
-    ...(registrationMarks ? {} : { registrationMarks }), ...guides, ...color }));
+    ...(registrationMarks ? {} : { registrationMarks }), ...guides, ...color, ...text }));
   const existing = replayPrintRequest(userId, requestKey, requestHash);
   if (existing) return existing;
   // New plans enforce current layouts. Previously accepted requests replay above.
@@ -255,10 +257,10 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
 }
 
 function alternateLayoutInput(request, creating = false) {
-  const allowed = ['paperSize', 'printPreset', 'registrationMarks', 'dahleAlignmentMarks', 'dahleCutGuides', 'foilProfile',
+  const allowed = ['paperSize', 'printPreset', 'registrationMarks', 'dahleAlignmentMarks', 'dahleCutGuides', 'foilProfile', 'textProfile',
     ...(creating ? ['expectedPlanHash', 'idempotencyKey'] : [])];
   if (!request || typeof request !== 'object' || Array.isArray(request) || Object.keys(request).some(key => !allowed.includes(key))) {
-    throw printError('Supply only the alternate layout, guide and color settings');
+    throw printError('Supply only the alternate layout, guide, color and text settings');
   }
   if (request.paperSize === undefined) throw printError('Select a paper layout for the alternate PDF');
   const select = creating ? printPaperSelection : newPrintPaperSelection;
@@ -266,7 +268,7 @@ function alternateLayoutInput(request, creating = false) {
   if (request.registrationMarks !== undefined && typeof request.registrationMarks !== 'boolean') throw printError('registrationMarks must be true or false');
   const guides = dahleGuideOptions(selection.printPreset, request);
   return { ...selection, registrationMarks: !isDahlePrintPreset(selection.printPreset) && request.registrationMarks !== false,
-    ...guides, ...foilProfileOptions(selection.printPreset, request) };
+    ...guides, ...foilProfileOptions(selection.printPreset, request), ...textProfileOptions(selection.printPreset, request) };
 }
 
 function buildAlternateLayout(source, selection) {
@@ -276,7 +278,7 @@ function buildAlternateLayout(source, selection) {
   const ordinaryCopies = manifest.copies.length - doubleFacedCopies;
   const { planHash: _oldHash, paperSize: _oldPaper, printPreset: _oldPreset, registrationMarks: _oldMarks,
     dahleAlignmentMarks: _oldAlignmentMarks, dahleCutGuides: _oldCutGuides, foilProfile: _oldFoilProfile,
-    sheetPacking: _oldPacking, ...frozenCards } = manifest.plan;
+    textProfile: _oldTextProfile, sheetPacking: _oldPacking, ...frozenCards } = manifest.plan;
   const planHash = sha256(json({ type: 'alternate-layout', sourceJobId: source.id, sourceManifestSha256: source.manifest_sha256, ...selection }));
   const plan = { ...frozenCards, paperSize, ...(printPreset ? { printPreset } : {}), ...printOptions,
     ...(ordinaryCopies && doubleFacedCopies ? { sheetPacking: DOUBLE_FACED_FIRST } : {}),
@@ -431,6 +433,7 @@ export async function processNextPrintJob() {
     const plan = parse(row.plan_json);
     const guides = dahleGuideOptions(plan.printPreset, plan);
     const color = foilProfileOptions(plan.printPreset, plan);
+    const text = textProfileOptions(plan.printPreset, plan);
     if (row.source_job_id && printJobPaper(plan).recipeId !== plan.targetRecipeId) {
       throw printError('The selected paper recipe changed. Open the source batch and review the layout again.', 409);
     }
@@ -447,7 +450,7 @@ export async function processNextPrintJob() {
       ...(plan.printPreset ? { printPreset: plan.printPreset } : {}),
       ...(plan.sheetPacking ? { sheetPacking: plan.sheetPacking } : {}),
       ...(plan.registrationMarks === false ? { registrationMarks: false } : {}),
-      ...guides, ...color,
+      ...guides, ...color, ...text,
       cards: copies.map(copy => ({
         id: copy.id, frontPath: copy.front.path, ...(copy.back ? { backPath: copy.back.path } : {}),
         ...(copy.back?.sourceFace === 'meld_result' ? { backSourceFace: 'meld_result' } : {}),
@@ -467,6 +470,9 @@ export async function processNextPrintJob() {
     }
     if (generated.foilProfile !== color.foilProfile) {
       throw printError('The PDF generator did not confirm the requested foil color profile', 409);
+    }
+    if (generated.textProfile !== text.textProfile) {
+      throw printError('The PDF generator did not confirm the requested small white text setting', 409);
     }
     if (row.source_job_id && generated.recipe?.id !== plan.targetRecipeId) {
       throw printError('The PDF generator returned a different paper recipe. Open the source batch and review the layout again.', 409);
@@ -552,7 +558,7 @@ export async function processNextPrintJob() {
     const manifest = {
       version: 1, jobId: row.id, requesterId: row.user_id, createdAt: row.created_at, plan,
       ...(row.source_job_id ? { alternateLayoutOf: alternateLayoutOf(row, plan) } : {}),
-      ...guides, ...color,
+      ...guides, ...color, ...text,
       copies: copies.map(copy => ({ ...copy, front: withoutPath(copy.front), ...(copy.back ? { back: withoutPath(copy.back) } : {}) })),
       generatorRevision: generated.revision, generatorRuntimeVersion: generated.runtimeVersion, recipe: generated.recipe, artifacts, slots: generated.slots,
       ...(stackDownloads.length ? { stackDownloads } : {}),

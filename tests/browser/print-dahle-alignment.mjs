@@ -22,12 +22,13 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const a4Preset = 'dahle-a4-punch';
 const letterPreset = 'dahle-letter-punch';
 const capabilities = { canQueue: true, stationConfigured: true, paperSizes: ['letter'], printPresets: ['crowned-a4', a4Preset, letterPreset],
-  foilProfiles: ['rainbow-v1', 'surge-v1'] };
+  foilProfiles: ['rainbow-v1', 'surge-v1'], textProfiles: ['light-v1', 'medium-v1'] };
 const generator = { available: true, revision: 'fixture-revision', adapterHash: 'fixture-adapter' };
 const plainKey = '1'.repeat(64);
 const markedKey = '2'.repeat(64);
 const legacyKey = '3'.repeat(64);
 const foilKey = '4'.repeat(64);
+const textKey = '5'.repeat(64);
 const card = { selectionKey: 'sol-ring', displayName: 'Sol Ring', quantity: 2, baseQuantity: 2, setCode: 'c21', collectorNumber: '263' };
 const frozenText = '2 Sol Ring (C21) [263]';
 const resolvedCard = { ...card, isDFC: false, errors: [], faces: [{ face: 'front', status: 'ready', identifier: 'sol-ring-art' }] };
@@ -50,6 +51,7 @@ try {
     const markedProof = Promise.withResolvers();
     const ready = Promise.withResolvers();
     let offeredFoilProfiles = capabilities.foilProfiles;
+    let offeredTextProfiles = capabilities.textProfiles;
     let job;
     let legacyProof = false;
     await page.addInitScript(defaultPreset => {
@@ -69,7 +71,7 @@ try {
         if (url.pathname === '/api/decks/12/snapshots/99') return send({ snapshot });
         if (url.pathname === '/api/scryfall/cards/collection') return send({ data: [], not_found: [] });
         if (url.pathname === '/api/manasync/print-queue') return send({ items: [] });
-        const currentCapabilities = { ...capabilities, foilProfiles: offeredFoilProfiles };
+        const currentCapabilities = { ...capabilities, foilProfiles: offeredFoilProfiles, textProfiles: offeredTextProfiles };
         if (url.pathname === `${scope}/activity`) {
           ready.resolve();
           return send({ activeCount: job ? 1 : 0, jobs: job ? [job] : [], watchedJobs: job ? [job] : [],
@@ -82,7 +84,7 @@ try {
           assert.equal(body.paperSize, paperSize);
           assert.equal(body.printPreset, dahle);
           planRequests.push(body);
-          const planHash = body.foilProfile ? foilKey : body.dahleCutGuides ? markedKey : plainKey;
+          const planHash = body.textProfile ? textKey : body.foilProfile ? foilKey : body.dahleCutGuides ? markedKey : plainKey;
           const plan = { ...body, deckName: 'Fixture cards', cards: [card], resolvedCards: [resolvedCard], ordinaryCopies: 2,
             doubleFacedCopies: 0, totalCopies: 2, readyToGenerate: true, planHash, ...(tracked ? { target: { id: 99 } } : {}) };
           return send({ plan, capabilities: currentCapabilities, generator });
@@ -90,11 +92,12 @@ try {
         if (url.pathname === scope && request.method() === 'POST') {
           const body = request.postDataJSON();
           creates.push(body);
-          assert.equal(body.expectedPlanHash, tracked ? markedKey : foilKey);
+          assert.equal(body.expectedPlanHash, tracked ? markedKey : textKey);
           assert.equal(body.printPreset, dahle);
           assert.equal(body.paperSize, paperSize);
           assert.equal(body.dahleCutGuides, true);
           assert.equal(body.foilProfile, tracked ? undefined : 'rainbow-v1');
+          assert.equal(body.textProfile, tracked ? undefined : 'light-v1');
           assert.equal(body.registrationMarks, false);
           assert.equal(body.queueOnReady, false);
           if (job) return send({ job, isExisting: true });
@@ -107,6 +110,7 @@ try {
           assert.equal(request.headers().authorization, 'Bearer print-alignment-fixture');
           assert.equal(url.searchParams.get('marks'), 'off');
           assert.equal(url.searchParams.has('foilProfile'), false);
+          assert.equal(url.searchParams.has('textProfile'), false);
           const marks = url.searchParams.get('dahleCutGuides');
           assert.ok(marks === null || marks === 'on');
           const key = legacyProof && preset === a4Preset ? legacyKey : marks ? markedKey : plainKey;
@@ -131,6 +135,7 @@ try {
       const review = page.getByRole('region', { name: 'Print list review' });
       const marks = review.getByRole('checkbox', { name: 'Include strip cut lines and R3 corner guides', exact: true });
       const foil = review.getByRole('combobox', { name: 'Artwork color', exact: true });
+      const smallText = review.getByRole('combobox', { name: 'Small white text', exact: true });
       const reviewUpdated = review.getByRole('button', { name: 'Review updated list' });
       const generate = review.getByRole('button', { name: 'Generate PDFs', exact: true });
       if (!tracked) {
@@ -143,6 +148,9 @@ try {
       assert.equal(await marks.isChecked(), true);
       assert.equal(await foil.inputValue(), '');
       assert.equal(planRequests.at(-1).foilProfile, undefined);
+      assert.equal(await smallText.inputValue(), '');
+      assert.deepEqual(await smallText.locator('option').allTextContents(), ['Standard', 'Light boost', 'Medium boost']);
+      assert.equal('textProfile' in planRequests.at(-1), false);
       assert.equal(await review.getByRole('checkbox', { name: /Cameo registration/ }).count(), 0);
       assert.equal(planRequests.at(-1).dahleCutGuides, true);
       await marks.uncheck();
@@ -165,28 +173,39 @@ try {
         await marks.waitFor();
         assert.equal(await marks.isChecked(), true);
         assert.equal(await foil.inputValue(), 'rainbow-v1');
+        await generate.waitFor();
+        await smallText.selectOption('light-v1');
+        await reviewUpdated.waitFor();
+        assert.equal(await generate.count(), 0);
+        await reviewUpdated.click();
+        await generate.waitFor();
+        assert.equal(await foil.inputValue(), 'rainbow-v1');
+        assert.equal(await smallText.inputValue(), 'light-v1');
+        await review.getByText(/Rainbow foil · Small white text: Light boost/).waitFor();
       } else await reviewUpdated.click();
       await review.getByText(/Dahle strip cut lines and R3 corner guides/).waitFor();
       assert.equal(planRequests.at(-1).dahleCutGuides, true);
       assert.equal(planRequests.at(-1).foilProfile, tracked ? undefined : 'rainbow-v1');
+      assert.equal(planRequests.at(-1).textProfile, tracked ? undefined : 'light-v1');
       assert.equal(await review.getByRole('button', { name: 'Generate & print' }).count(), 0);
       await generate.click();
       if (!tracked) {
         await page.getByRole('alert').getByText(/Network error/).waitFor();
         offeredFoilProfiles = [];
+        offeredTextProfiles = undefined;
         await page.reload();
         const retry = page.getByRole('region', { name: 'Recover print batch request' });
         await retry.getByText(/Dahle strip cut lines and R3 corner guides/).waitFor();
-        await retry.getByText(/Rainbow foil/).waitFor();
+        await retry.getByText(/Rainbow foil · Small white text: Light boost/).waitFor();
         await retry.getByRole('button', { name: 'Retry same batch request' }).click();
       }
       const current = page.getByRole('region', { name: 'Current print batch' });
       await current.getByText(/Dahle strip cut lines and R3 corner guides/).waitFor();
-      if (!tracked) await current.getByText(/Rainbow foil/).waitFor();
+      if (!tracked) await current.getByText(/Rainbow foil · Small white text: Light boost/).waitFor();
       assert.equal(await current.getByRole('button', { name: 'Send to Mac' }).count(), 0);
       assert.equal(creates.length, tracked ? 1 : 2);
       if (!tracked) assert.deepEqual(creates[0], creates[1]);
-      console.log(`${tracked ? 'Tracked' : 'Standalone'} Chrome: a marked Dahle review generated PDFs only with its new hash.${tracked ? '' : ' The exact lost-response request preserved its Rainbow foil profile after reload.'}`);
+      console.log(`${tracked ? 'Tracked' : 'Standalone'} Chrome: a marked Dahle review generated PDFs only with its new hash.${tracked ? '' : ' The exact lost-response request preserved its Rainbow foil and small-text profiles after reload.'}`);
 
       await page.goto(`${origin}/#guide/dahle-punch`);
       await page.getByText('91 mm from the blade', { exact: true }).waitFor();
@@ -204,26 +223,36 @@ try {
         console.log('Chrome used the returned 1 mm bleed to show the exact 90 mm cutting instructions for an older proof.');
 
         offeredFoilProfiles = capabilities.foilProfiles;
+        offeredTextProfiles = capabilities.textProfiles;
         await page.reload();
         await page.getByRole('textbox', { name: 'Cards to print' }).fill(frozenText);
         await reviewList.click();
         await foil.selectOption('rainbow-v1');
+        await smallText.selectOption('medium-v1');
         await review.getByRole('button', { name: 'Edit source list' }).click();
         const draftFoil = page.getByRole('region', { name: 'Draft artwork color' });
         await draftFoil.getByText('Artwork color is set to Rainbow foil.').waitFor();
+        const draftText = page.getByRole('region', { name: 'Draft small white text' });
+        await draftText.getByText('Small white text is set to Medium boost.').waitFor();
         const previousReviews = planRequests.length;
         offeredFoilProfiles = [];
+        offeredTextProfiles = undefined;
         await page.getByRole('button', { name: /^Batches/ }).click();
         await page.getByRole('button', { name: 'Prepare', exact: true }).click();
         await draftFoil.getByText('Rainbow foil is unavailable for this draft.', { exact: true }).waitFor();
         assert.equal(await reviewList.isDisabled(), true);
         await draftFoil.getByRole('button', { name: 'Use Standard color' }).click();
+        await draftText.getByText('Medium boost is unavailable for this draft.', { exact: true }).waitFor();
+        assert.equal(await reviewList.isDisabled(), true);
+        await draftText.getByRole('button', { name: 'Use Standard text' }).click();
         await reviewList.click();
         await generate.waitFor();
         assert.equal(await foil.count(), 0);
         assert.equal(planRequests.at(-1).foilProfile, undefined);
+        assert.equal(await smallText.count(), 0);
+        assert.equal('textProfile' in planRequests.at(-1), false);
         assert.equal(planRequests.length, previousReviews + 1);
-        console.log('Chrome blocked the open Rainbow foil draft after a capability downgrade and reviewed it again with Standard color.');
+        console.log('Chrome blocked the open Rainbow foil and Medium boost draft after a capability downgrade and reviewed it again with both Standard settings.');
       }
 
       async function checkProof(page) {

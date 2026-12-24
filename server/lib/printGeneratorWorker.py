@@ -11,7 +11,7 @@ import sys
 import tempfile
 import warnings
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, EncodedStreamObject, NameObject, NumberObject
 
@@ -68,6 +68,14 @@ FOIL_PROFILES = {
     "rainbow-v1": ("Rainbow foil", 16, 1.16),
     "surge-v1": ("Surge foil", 10, 1.12),
 }
+# The flag also spreads thin strokes across corners, for a slightly heavier letter.
+TEXT_PROFILES = {
+    "light-v1": ("Light text boost", False),
+    "medium-v1": ("Medium text boost", True),
+}
+# Letter sizes are recognized in pixels of a Scryfall scan, about 300 PPI.
+TEXT_SCAN_MM_PER_PIXEL = (0.078, 0.1)
+MAX_LIGHT_LETTERS = 3000
 
 
 def paper_key(request):
@@ -198,7 +206,7 @@ def append_page_commands(page, writer, commands):
 
 
 def identify_pages(filename, identification, labels, recipe="letter", *, refeed_front=False, proof_scale=False,
-                   cut_guides=False, foil_profile=None):
+                   cut_guides=False, foil_profile=None, text_profile=None):
     """Add vector identification in the sheet's printable margins."""
     values = [identification.get("requesterName"), identification.get("batchName")]
     if identification.get("version") != 1 or any(not isinstance(value, str) or not value
@@ -221,6 +229,8 @@ def identify_pages(filename, identification, labels, recipe="letter", *, refeed_
         generation_details = f" | {paper} | Generated {generated_date}"
     if foil_profile is not None:
         generation_details += f" | {FOIL_PROFILES[foil_profile][0]}"
+    if text_profile is not None:
+        generation_details += f" | {TEXT_PROFILES[text_profile][0]}"
     temporary = filename.with_suffix(".identified.pdf")
     with open(filename, "rb") as source:
         reader = PdfReader(source, strict=True)
@@ -485,7 +495,330 @@ def compensate_foil(artwork, profile):
     return corrected
 
 
-def dahle_face(path, source, output_bleed, *, foil_profile=None, meld_result=False):
+def window_extreme(values, size, pick):
+    """Sliding minimum or maximum over a square window, using doubling steps."""
+    import numpy as np
+
+    for axis in (0, 1):
+        pad = [(0, 0)] * values.ndim
+        pad[axis] = (size // 2, size // 2)
+        values = np.moveaxis(np.pad(values, pad, "edge"), axis, 0)
+        span = 1
+        while span < size:
+            step = min(span, size - span)
+            values = pick(values[:-step], values[step:])
+            span += step
+        values = np.moveaxis(values, 0, axis)
+    return values
+
+
+def window_sum(values, radius):
+    import numpy as np
+
+    for axis in (0, 1):
+        pad = [(0, 0)] * values.ndim
+        pad[axis] = (radius + 1, radius)
+        total = np.moveaxis(np.cumsum(np.pad(values, pad), axis=axis, dtype=np.float64), axis, 0)
+        values = np.moveaxis(total[2 * radius + 1:] - total[:-2 * radius - 1], 0, axis)
+    return values
+
+
+def grow(mask):
+    import numpy as np
+
+    return window_extreme(mask.astype(np.uint8), 3, np.maximum) > 0
+
+
+def connected_shapes(mask):
+    """Label 8-connected shapes. Returns labels (0 is none), (top, bottom, left, right) boxes and areas."""
+    import numpy as np
+
+    edges = np.diff(np.pad(mask, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+    rows, starts = np.nonzero(edges == 1)
+    ends = np.nonzero(edges == -1)[1]
+    parent = list(range(len(rows)))
+
+    def root(run):
+        while parent[run] != run:
+            parent[run] = parent[parent[run]]
+            run = parent[run]
+        return run
+
+    first = np.searchsorted(rows, np.arange(mask.shape[0] + 1)).tolist()
+    left, right = starts.tolist(), ends.tolist()
+    for row in range(1, mask.shape[0]):
+        above, below = first[row - 1], first[row]
+        while above < first[row] and below < first[row + 1]:
+            if left[above] <= right[below] and left[below] <= right[above]:
+                a, b = root(above), root(below)
+                if a != b:
+                    parent[max(a, b)] = min(a, b)
+            if right[above] < right[below]:
+                above += 1
+            else:
+                below += 1
+    _, ids = np.unique(np.array([root(run) for run in range(len(rows))], dtype=np.int64), return_inverse=True)
+    count = int(ids.max()) + 1 if len(ids) else 0
+    boxes = np.zeros((count, 4), dtype=np.int64)
+    boxes[:, 0], boxes[:, 2] = mask.shape
+    np.minimum.at(boxes[:, 0], ids, rows)
+    np.maximum.at(boxes[:, 1], ids, rows + 1)
+    np.minimum.at(boxes[:, 2], ids, starts)
+    np.maximum.at(boxes[:, 3], ids, ends)
+    labels = np.zeros(mask.shape, dtype=np.int64)
+    labels[mask] = np.repeat(ids + 1, ends - starts)
+    return labels, boxes, np.bincount(ids, weights=ends - starts, minlength=count)
+
+
+def is_round(shape):
+    """Whether the outline of a shape is a circle, whatever glyph is cut out of it."""
+    import numpy as np
+
+    spans = [np.maximum.accumulate(shape, axis) & np.flip(np.maximum.accumulate(np.flip(shape, axis), axis), axis)
+             for axis in (0, 1)]
+    filled = spans[0] | spans[1]
+    y, x = ((np.arange(size) * 2 + 1) / size - 1 for size in shape.shape)
+    circle = y[:, None] ** 2 + x ** 2 <= 1
+    return (filled & circle).sum() >= .94 * (filled | circle).sum()
+
+
+def find_light_text(rgb):
+    """Find light letters that stand in a line on a dark area. Returns masks of thin and bold lettering."""
+    import numpy as np
+
+    card_height = rgb.shape[0]
+    luma = rgb @ np.array([.299, .587, .114], dtype=np.float32)
+    white = rgb.min(axis=2)
+    nothing = np.zeros(luma.shape, dtype=bool)
+    # An opening removes letter strokes and leaves the tone they are printed on.
+    ground = window_extreme(window_extreme(luma, 13, np.minimum), 13, np.maximum)
+    window = window_sum(np.ones_like(luma), 16)
+    ground = window_sum(ground, 1) / window_sum(np.ones_like(luma), 1)
+    light = window_sum((luma > 170).astype(np.float32), 16) / window
+    dark = window_sum((luma < 60).astype(np.float32), 16) / window
+    # The collector and copyright lines in a black border are often gray.
+    footer = (dark > .6) & (np.arange(card_height)[:, None] >= .925 * card_height)
+    mask = (luma - ground > 50) & (white > np.where(footer, 90, 140))
+    labels, boxes, areas = connected_shapes(mask)
+    if not len(boxes):
+        return nothing, nothing
+    height, width = boxes[:, 1] - boxes[:, 0], boxes[:, 3] - boxes[:, 2]
+    middle, center = (boxes[:, 0] + boxes[:, 1]) / 2, (boxes[:, 2] + boxes[:, 3]) / 2
+    # Judge a shape as a whole so that a letter next to bright artwork is never cut in two.
+    # Mostly light surroundings mean these are gaps between dark letters.
+    average = [np.bincount(labels[mask], weights=values[mask], minlength=len(boxes) + 1)[1:] / areas for values in (ground, light)]
+    letter_size = (height <= 46) & (width <= 70) & (average[0] < 175) & (average[1] < .6)
+    level, tone = np.zeros(len(boxes)), np.zeros(len(boxes))
+    rounded = np.zeros(len(boxes), dtype=bool)
+    for shape in np.nonzero(letter_size)[0]:
+        top, bottom, left, right = boxes[shape]
+        own = labels[top:bottom, left:right] == shape + 1
+        level[shape], tone[shape] = np.percentile(white[top:bottom, left:right][own], (90, 80))
+        rounded[shape] = height[shape] >= 18 and abs(height[shape] - width[shape]) <= 4 \
+            and is_round(mask[top:bottom, left:right])
+    needed = np.where(footer[boxes[:, 0], boxes[:, 2]], 120, 225)
+    seeds = np.nonzero(letter_size & (average[1] < .5) & (height >= 4) & (areas >= 5) & (level > needed))[0]
+    # A card holds several hundred letters. More shapes than this is artwork or grain.
+    if not 0 < len(seeds) <= MAX_LIGHT_LETTERS:
+        return nothing, nothing
+    # Mana symbols are discs, duller than the letters beside them. A white one is large and, unlike a capital O, reaches
+    # below the baseline of the letters beside it. Thickening a symbol would close its dark glyph.
+    for shape in np.nonzero(rounded)[0]:
+        top, bottom, left, right = boxes[shape]
+        # Light details inside the glyph, such as a skull's eyes, belong to the symbol.
+        inside = (middle > top) & (middle < bottom) & (center > left) & (center < right)
+        beside = seeds[(np.abs(middle[seeds] - middle[shape]) < 12) & (np.abs(boxes[seeds, 2] - left) < 100)
+                       & (height[seeds] >= height[shape] / 2) & ~rounded[seeds] & ~inside[seeds]]
+        lower = not len(beside) or boxes[inside, 1].max() >= np.percentile(boxes[beside, 1], 25) + 2
+        duller = tone[shape] < (np.median(tone[beside]) - 15 if len(beside) >= 3 else 230)
+        if duller or (height[shape] >= 24 and lower):
+            letter_size &= ~inside
+    seeds = seeds[letter_size[seeds]]
+    # Count the 4 x 4 pixel squares that fit inside the strokes to tell bold from thin.
+    padded = np.pad(mask, ((0, 3), (0, 3)))
+    solid = np.logical_and.reduce([padded[y:y + mask.shape[0], x:x + mask.shape[1]] for y in range(4) for x in range(4)])
+    heavy = np.bincount(labels[solid], minlength=len(boxes) + 1)[1:]
+    # The tone inside a stroke. Thin strokes have no inside and count as white.
+    inner = mask & ~grow(~mask)
+    core = np.full(len(boxes), 255.)
+    for shape in np.nonzero(letter_size & (np.bincount(labels[inner], minlength=len(boxes) + 1)[1:] >= 6))[0]:
+        area = np.s_[boxes[shape, 0]:boxes[shape, 1], boxes[shape, 2]:boxes[shape, 3]]
+        core[shape] = np.median(white[area][inner[area] & (labels[area] == shape + 1)])
+
+    accepted, short = [], []
+    for shape in seeds:
+        tall = height[shape]
+        near = seeds[(np.abs(middle[seeds] - middle[shape]) < max(tall, 8) * .45)
+                     & (boxes[seeds, 2] < boxes[shape, 3] + 60) & (boxes[seeds, 3] > boxes[shape, 2] - 60)
+                     & (height[seeds] < tall * 2.2) & (height[seeds] > tall / 2.2)
+                     & (np.abs(level[seeds] - level[shape]) <= 25)]
+        same_baseline = (np.abs(boxes[near, 1] - boxes[shape, 1]) <= 2).sum()
+        if len(near) >= 5 and same_baseline >= 4:
+            accepted.append(shape)
+        elif len(near) >= 3 and same_baseline >= 2:
+            short.append(shape)
+    if not accepted:
+        return nothing, nothing
+    # A short line, such as one last word, counts when it continues a block of accepted lines.
+    known = np.array(accepted)
+    for shape in short:
+        block = ((np.abs(middle[known] - middle[shape]) < 2.6 * np.maximum(height[known], 12))
+                 & (np.abs(boxes[known, 2] - boxes[shape, 2]) < 60) & (np.abs(level[known] - level[shape]) <= 25)
+                 & (height[known] < height[shape] * 1.8) & (height[known] > height[shape] / 1.8))
+        if block.sum() >= 2:
+            accepted.append(shape)
+
+    accepted = np.array(accepted)
+    line = {}
+    for shape in accepted:
+        offset = np.abs(boxes[accepted, 1] - boxes[shape, 1])
+        beside = accepted[(offset <= 3) & (np.abs(boxes[accepted, 2] - boxes[shape, 2]) < 200)]
+        whole = accepted[offset <= 4]
+        bold = np.median(height[whole]) >= 14 and heavy[whole].sum() >= .13 * areas[whole].sum()
+        line[shape] = (np.percentile(boxes[beside, 0], 10), np.median(boxes[beside, 1]), np.median(level[whole]), bold)
+    # Then pick up the capitals, descenders, dashes and punctuation beside those letters.
+    waiting = np.nonzero(letter_size & (level > np.minimum(needed, 190)))[0]
+    frontier = accepted
+    while len(frontier):
+        if len(line) > MAX_LIGHT_LETTERS:
+            return nothing, nothing
+        waiting = waiting[~np.isin(waiting, list(line))]
+        top, bottom, tone = np.array([line[shape][:3] for shape in frontier]).T
+        tall = bottom - top
+        box = boxes[waiting][:, :, None]
+        beside = ((box[:, 2] < boxes[frontier, 3] + 16) & (box[:, 3] > boxes[frontier, 2] - 16)
+                  # A solid shape that is duller than the letters is a mana symbol or part of the frame.
+                  & (core[waiting][:, None] > tone - 35)
+                  & (box[:, 0] >= top - .35 * tall - 2) & (box[:, 1] <= bottom + .55 * tall + 2) & (box[:, 1] > top + .2 * tall))
+        found = beside.any(axis=1)
+        line.update((shape, line[frontier[near]]) for shape, near in zip(waiting[found], beside[found].argmax(axis=1)))
+        frontier = waiting[found]
+    kind = np.zeros(len(boxes) + 1, dtype=np.uint8)
+    # Part of a stroke that runs into equally bright artwork is not in the mask. Do not redraw such a letter.
+    merged = (white > 200) & ~mask
+    grain = []
+    for shape, (_, baseline, _, bold) in line.items():
+        kind[shape + 1] = 1
+        if bold:
+            top, bottom, left, right = boxes[shape]
+            around = np.s_[max(0, top - 1):bottom + 1, max(0, left - 1):right + 1]
+            own = labels[around] == shape + 1
+            # Pixels away from every full-bright one are not strokes: they fade behind artwork or are background grain.
+            stray = (own & ~grow(own & (white[around] > level[shape] - 50))).sum()
+            touches = (grow(own) & merged[around]).sum()
+            kind[shape + 1] = 0 if touches > 2 or stray > .1 * areas[shape] else 2
+            grain.append((baseline, stray, areas[shape]))
+    # On a textured ground the grain clings to a few letters, so the whole line decides.
+    for shape, (_, baseline, _, bold) in line.items():
+        row = [(stray, area) for other, stray, area in grain if abs(baseline - other) <= 4]
+        if bold and sum(stray for stray, _ in row) > .01 * sum(area for _, area in row):
+            kind[shape + 1] = 0
+    return kind[labels] == 1, kind[labels] == 2
+
+
+def soften(values, radius):
+    import numpy as np
+
+    image = Image.fromarray(np.rint(values * 255).astype(np.uint8))
+    return np.asarray(image.filter(ImageFilter.GaussianBlur(radius)), dtype=np.float32) / 255
+
+
+def enlarge(values, resampling):
+    import numpy as np
+
+    return np.asarray(Image.fromarray(values).resize((values.shape[1] * 4, values.shape[0] * 4), resampling))
+
+
+def thicken_letters(fine, thin, diagonal):
+    """Spread thin strokes by one pixel of a four-times enlargement, about 0.02 mm on each edge."""
+    import numpy as np
+
+    zone = soften(enlarge(grow(thin).astype(np.uint8), Image.Resampling.NEAREST), 1)[..., None]
+    padded = np.pad(fine, ((1, 1), (1, 1), (0, 0)), "edge")
+    offsets = [(0, 1), (2, 1), (1, 0), (1, 2)]
+    if diagonal:
+        offsets += [(0, 0), (0, 2), (2, 0), (2, 2)]
+    wide = fine.copy()
+    for y, x in offsets:
+        np.maximum(wide, padded[y:y + fine.shape[0], x:x + fine.shape[1]], out=wide)
+    return fine + (wide - fine) * zone
+
+
+def smooth_letters(fine, rgb, bold):
+    """Give bold strokes a clean contour that covers the same area, leaving everything around them as it was."""
+    import numpy as np
+
+    core = bold & ~grow(~bold)
+    tone = np.empty_like(rgb)
+    tone[:] = np.median(rgb[core if core.any() else bold], axis=0)
+    # Each letter keeps its own tone, so shading across a title stays even.
+    labels, boxes, _ = connected_shapes(bold)
+    letters = []
+    for shape, (top, bottom, left, right) in enumerate(boxes, 1):
+        around = np.s_[max(0, top - 2):bottom + 2, max(0, left - 2):right + 2]
+        own = labels[around] == shape
+        reach = grow(grow(own)) & ((labels[around] == 0) | own)
+        letters.append((around, reach))
+        if (own & core[around]).sum() >= 6:
+            tone[around][reach] = np.median(rgb[around][own & core[around]], axis=0)
+    letter = np.stack([enlarge(tone[..., channel], Image.Resampling.BILINEAR) for channel in range(3)], axis=-1)
+    opened = window_extreme(window_extreme(rgb, 13, np.minimum), 13, np.maximum)
+    ground = np.stack([enlarge(opened[..., channel], Image.Resampling.BICUBIC) for channel in range(3)], axis=-1)
+    contrast = letter - ground
+    # How much of each enlarged pixel the scanned stroke covers. Faint background texture does not count.
+    cover = (fine - ground).min(axis=2) / np.maximum(contrast.min(axis=2), 30)
+    cover = np.clip((cover - .1) / .9, 0, 1)
+    zone = soften(enlarge(grow(bold).astype(np.uint8), Image.Resampling.NEAREST), 1)
+    # This radius evens out scan steps and still keeps thin serifs.
+    soft = soften(cover * zone, 2.2)
+    cut = np.quantile(soft, 1 - min((cover * zone).sum() / soft.size, 1))
+    ink = np.clip((soft - cut) / .2 + .5, 0, 1)
+    change = (ink - cover) * zone
+    # A smoother contour is hardly visible at print size. A shape that would look different there is shaded
+    # artwork or background grain, so it stays as scanned.
+    visible = change * (contrast @ np.array([.299, .587, .114], dtype=np.float32))
+    visible = np.abs(window_sum(window_sum(visible, 4), 4)) / 81 ** 2
+    for around, reach in letters:
+        area = tuple(slice(side.start * 4, side.stop * 4) for side in around)
+        if np.percentile(visible[area], 90) > 20:
+            change[area] *= 1 - enlarge(reach.astype(np.uint8), Image.Resampling.NEAREST)
+    return fine + change[..., None] * contrast
+
+
+def boost_light_text(artwork, profile):
+    """Return artwork at twice the resolution with stronger light text, or None when it has none."""
+    import numpy as np
+
+    rgb = np.asarray(artwork, dtype=np.float32)
+    thin, bold = find_light_text(rgb)
+    chosen = thin | bold
+    rows = np.nonzero(chosen.any(axis=1))[0]
+    if not len(rows):
+        return None
+    result = artwork.resize((artwork.width * 2, artwork.height * 2), Image.Resampling.LANCZOS)
+    pad = 12
+    # Work on one text line at a time so the fourfold enlargement stays small.
+    for line in np.split(rows, np.nonzero(np.diff(rows) > 4)[0] + 1):
+        columns = np.nonzero(chosen[line[0]:line[-1] + 1].any(axis=0))[0]
+        top, bottom = max(0, int(line[0]) - pad), min(artwork.height, int(line[-1]) + 1 + pad)
+        left, right = max(0, int(columns[0]) - pad), min(artwork.width, int(columns[-1]) + 1 + pad)
+        area = np.s_[top:bottom, left:right]
+        own = np.zeros((bottom - top, right - left), dtype=bool)
+        own[line[0] - top:line[-1] + 1 - top] = True
+        thin_here, bold_here = thin[area] & own, bold[area] & own
+        fine = enlarge(rgb[area].astype(np.uint8), Image.Resampling.LANCZOS).astype(np.float32)
+        if thin_here.any():
+            fine = thicken_letters(fine, thin_here, TEXT_PROFILES[profile][1])
+        if bold_here.any():
+            fine = smooth_letters(fine, rgb[area], bold_here)
+        band = Image.fromarray(np.rint(fine).clip(0, 255).astype(np.uint8)).reduce(2)
+        zone = Image.fromarray(grow(grow(thin_here | bold_here)).astype(np.uint8) * 255)
+        zone = zone.resize(band.size, Image.Resampling.NEAREST).filter(ImageFilter.GaussianBlur(1))
+        result.paste(band, (left * 2, top * 2), zone)
+    return result
+
+
+def dahle_face(path, source, output_bleed, *, foil_profile=None, text_profile=None, meld_result=False):
     data = verified_image(path)
     with Image.open(io.BytesIO(data)) as image:
         metadata = image_metadata(image, data)
@@ -504,14 +837,29 @@ def dahle_face(path, source, output_bleed, *, foil_profile=None, meld_result=Fal
     # and low-resolution scans, where a single pixel covers more paper.
     if extra_bleed > 0 and source == "scryfall" and not meld_result and source_bleed == 0 and mm_per_pixel <= 0.15:
         repair_scan_fringe(artwork, opacity)
+    boosted = None
+    if text_profile is not None and source == "scryfall" and not meld_result \
+            and TEXT_SCAN_MM_PER_PIXEL[0] <= mm_per_pixel <= TEXT_SCAN_MM_PER_PIXEL[1]:
+        boosted = boost_light_text(artwork, text_profile)
+    if boosted is not None:
+        artwork = boosted
+        mm_per_pixel /= 2
     if foil_profile is not None:
         artwork = compensate_foil(artwork, foil_profile)
     if extra_bleed > 0:
         artwork = mirror_artwork_edges(artwork, math.ceil(extra_bleed / mm_per_pixel))
     width_mm, height_mm = artwork.width * mm_per_pixel, artwork.height * mm_per_pixel
-    artwork.thumbnail((math.ceil(width_mm * 600 / 25.4), math.ceil(height_mm * 600 / 25.4)), Image.Resampling.LANCZOS)
+    # Doubling a Scryfall scan lands just over 600 PPI. Do not resample its letters again for that.
+    pixels_per_inch = 660 if boosted is not None else 600
+    artwork.thumbnail((math.ceil(width_mm * pixels_per_inch / 25.4), math.ceil(height_mm * pixels_per_inch / 25.4)),
+                      Image.Resampling.LANCZOS)
     encoded = io.BytesIO()
-    artwork.save(encoded, "JPEG", quality=100)
+    if boosted is not None:
+        # Full color detail keeps the letter edges closer to the original than
+        # quality 100 with halved color detail, in a smaller file.
+        artwork.save(encoded, "JPEG", quality=95, subsampling=0)
+    else:
+        artwork.save(encoded, "JPEG", quality=100)
     xobject = EncodedStreamObject()
     xobject._data = encoded.getvalue()
     xobject.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
@@ -570,7 +918,8 @@ def dahle_corner_paths(cells, cell_width, cell_height, bleed, geometry):
     return paths
 
 
-def generate_dahle_sheet(cards, output, recipe, double_faced, alignment_marks=False, cut_guides=False, *, foil_profile=None):
+def generate_dahle_sheet(cards, output, recipe, double_faced, alignment_marks=False, cut_guides=False, *, foil_profile=None,
+                         text_profile=None):
     page_width, page_height = DAHLE_PAPER[recipe][1]
     trim_width, trim_height = DAHLE_GEOMETRY["trim"]
     columns, rows, bleed = (DAHLE_GEOMETRY[key] for key in ("columns", "rows", "bleed"))
@@ -598,6 +947,7 @@ def generate_dahle_sheet(cards, output, recipe, double_faced, alignment_marks=Fa
             try:
                 artwork, metadata[slot][face], (image_width, image_height) = dahle_face(
                     path, card.get(f"{face}Source"), bleed, foil_profile=face_profile,
+                    text_profile=text_profile,
                     meld_result=face == "back" and card.get("backSourceFace") == "meld_result")
             except ValueError as error:
                 raise ValueError(f"Dahle artwork for {card.get('displayName') or card['id']} ({face}): {error}") from None
@@ -741,6 +1091,9 @@ def chunk(request):
     foil_profile = request.get("foilProfile")
     if "foilProfile" in request and (not dahle or not isinstance(foil_profile, str) or foil_profile not in FOIL_PROFILES):
         raise ValueError("Choose a supported Dahle foil profile")
+    text_profile = request.get("textProfile")
+    if "textProfile" in request and (not dahle or not isinstance(text_profile, str) or text_profile not in TEXT_PROFILES):
+        raise ValueError("Choose a supported Dahle small text profile")
     requested_marks = request.get("registrationMarks", True)
     if not isinstance(requested_marks, bool):
         raise ValueError("Registration marks must be enabled or disabled")
@@ -757,12 +1110,12 @@ def chunk(request):
     output = directory / "sheet.pdf"
     if dahle:
         metadata = generate_dahle_sheet(cards, output, recipe, double_faced, alignment_marks, cut_guides,
-                                        foil_profile=foil_profile)
+                                        foil_profile=foil_profile, text_profile=text_profile)
     else:
         metadata = generate_upstream_sheet(request, recipe, output, registration_marks)
     identify_pages(output, request["printedIdentification"], request["pageLabels"], recipe,
                    refeed_front=double_faced and not dahle, proof_scale=request.get("proofScale", False),
-                   cut_guides=cut_guides, foil_profile=foil_profile)
+                   cut_guides=cut_guides, foil_profile=foil_profile, text_profile=text_profile)
     validate_pdf(output, 2 if double_faced else 1, recipe)
     result = {"images": metadata, "registrationMarks": registration_marks}
     if alignment_marks:
@@ -771,6 +1124,8 @@ def chunk(request):
         result["dahleCutGuides"] = True
     if foil_profile is not None:
         result["foilProfile"] = foil_profile
+    if text_profile is not None:
+        result["textProfile"] = text_profile
     (directory / "result.json").write_text(json.dumps(result))
 
 
@@ -918,8 +1273,10 @@ def smoke_dahle(directory, cards, recipe):
     paper = {"paperSize": DAHLE_PAPER[recipe][0], "printPreset": recipe}
     foil_profile = "rainbow-v1" if recipe == DAHLE_A4_PUNCH else "surge-v1"
     foil_label = FOIL_PROFILES[foil_profile][0]
+    text_profile = "light-v1" if recipe == DAHLE_A4_PUNCH else "medium-v1"
+    text_label = TEXT_PROFILES[text_profile][0]
     chunk({"directory": str(working), **paper, "cards": cards, "doubleFaced": True, "dahleCutGuides": True,
-           "foilProfile": foil_profile,
+           "foilProfile": foil_profile, "textProfile": text_profile,
            "printedIdentification": {"version": 1, "requesterName": "CLC runtime check", "batchName": "Dahle punch layout"},
            "pageLabels": [{"page": 1, "phase": "fronts", "label": "CLC runtime check"},
                           {"page": 2, "phase": "backs", "label": "CLC runtime check"}]})
@@ -928,6 +1285,8 @@ def smoke_dahle(directory, cards, recipe):
         raise ValueError("Dahle punch layout did not confirm cut guides")
     if result.get("foilProfile") != foil_profile:
         raise ValueError(f"Dahle punch layout did not confirm {foil_label}")
+    if result.get("textProfile") != text_profile:
+        raise ValueError(f"Dahle punch layout did not confirm {text_label}")
     reader = PdfReader(working / "sheet.pdf", strict=True)
     for page, face in zip(reader.pages, ("FRONT", "BACK")):
         label = page.extract_text()
@@ -935,6 +1294,8 @@ def smoke_dahle(directory, cards, recipe):
             raise ValueError(f"Dahle punch layout did not generate all {face} card images")
         if foil_label not in label:
             raise ValueError(f"Dahle punch layout did not label {foil_label} on {face}")
+        if text_label not in label:
+            raise ValueError(f"Dahle punch layout did not label {text_label} on {face}")
     reader.close()
     merge({"inputs": [str(working / "sheet.pdf")], "output": str(working / "merged.pdf"), **paper, "pageCount": 2})
 

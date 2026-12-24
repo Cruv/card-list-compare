@@ -6,7 +6,7 @@ import { normalizeCardName, normalizedName } from '../../src/lib/cardIdentity.js
 import { get } from '../db.js';
 import { fetchCardImageUrls } from './scryfallImages.js';
 import { scryfallMeldBackUrl, scryfallMeldResultUrl } from '../../src/lib/printMeld.js';
-import { dahleGuideOptions, foilProfileOptions, newPrintPaperSelection, printPaperSelection } from './printPaper.js';
+import { dahleGuideOptions, foilProfileOptions, newPrintPaperSelection, printPaperSelection, textProfileOptions } from './printPaper.js';
 import { DOUBLE_FACED_FIRST } from './printWorkflow.js';
 
 export const MAX_PRINT_COPIES = 250;
@@ -445,6 +445,7 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
   const { paperSize, printPreset } = newPrintPaperSelection(options.paperSize, options.printPreset);
   const guides = dahleGuideOptions(printPreset, options);
   const color = foilProfileOptions(printPreset, options);
+  const text = textProfileOptions(printPreset, options);
   const inputs = selectPrintInputs(readPrintInputs(userId, deckId, options), options);
   if (inputs.mode === 'tokens' && inputs.cards.some(card => !card.requestedScryfallId || !card.tokenSides || !card.setCode || !card.collectorNumber)) {
     throw printError('Choose each exact token printing in the token picker.');
@@ -532,7 +533,7 @@ export async function buildPrintPlan(userId, deckId, options = {}) {
   if (plan.ordinaryCopies > 0 && plan.doubleFacedCopies > 0) plan.sheetPacking = DOUBLE_FACED_FIRST;
   // Preserve the default Letter representation and previously frozen job inputs.
   const frozen = paperSize === 'letter' && !printPreset
-    ? plan : { ...plan, paperSize, ...(printPreset ? { printPreset } : {}), ...guides, ...color };
+    ? plan : { ...plan, paperSize, ...(printPreset ? { printPreset } : {}), ...guides, ...color, ...text };
   return { ...frozen, planHash: sha256(JSON.stringify(frozen)) };
 }
 

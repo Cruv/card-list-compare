@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { reviewedArtChoice, reviewedArtScopesMatch, artAfterSourceChange, batchDetailRefresh, loadPrintCreationIntent, discardLegacyPrintListDrafts, clearResolvedPrintCreationIntent, printArtOverridesAfterSave, printReviewIndexes, printCopyBreakdown, printSourceCopies, canCancelReviewedPrintJob, mixedPrintCompanionWait, printPacketBackCountLabel, printReviewReady, printReviewSummary, rejectedPrintCreation, waitingPrintArtifact } from './printReview';
-import { DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, availablePrintFoilProfiles, availablePrintPaperChoices, loadDefaultPrintPaper, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, refeedSameShortEdge, selectAvailablePrintPaper } from './printPaper';
+import { DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, availablePrintFoilProfiles, availablePrintPaperChoices, availablePrintTextProfiles, loadDefaultPrintPaper, printPaperChoice, printPaperLabel, printPaperRequest, printPaperUnavailable, printProfilesLabel, refeedSameShortEdge, selectAvailablePrintPaper } from './printPaper';
 import { manaPoolLink, shoppingText } from './manasync';
 
 const face = (side, source = 'scryfall') => ({ face: side, source, identifier: `selected-${side}`, status: 'ready' });
@@ -247,6 +247,18 @@ describe('durable print creation recovery', () => {
     expect(read({ ...foil, foilProfile: 'rainbow' })).toBeNull();
     expect(read(request)).not.toHaveProperty('foilProfile');
   });
+  it('keeps a reviewed text profile bound to its exact Dahle PDF request, with or without foil', () => {
+    const read = value => loadPrintCreationIntent({ getItem: () => JSON.stringify(value) }, 'key');
+    const text = { ...request, ...printPaperRequest(DAHLE_LETTER_PRESET), registrationMarks: false, queueOnReady: false, textProfile: 'light-v1' };
+    expect(read(text)).toMatchObject(text);
+    expect(read(text)).not.toHaveProperty('foilProfile');
+    expect(read({ ...text, textProfile: 'medium-v1', foilProfile: 'surge-v1' })).toMatchObject({ textProfile: 'medium-v1', foilProfile: 'surge-v1' });
+    expect(read({ ...text, printPreset: undefined })).toBeNull();
+    expect(read({ ...text, paperSize: 'a4', printPreset: 'crowned-a4' })).toBeNull();
+    expect(read({ ...text, queueOnReady: true })).toBeNull();
+    for (const textProfile of ['standard', 'light', '', null]) expect(read({ ...text, textProfile })).toBeNull();
+    expect(read(request)).not.toHaveProperty('textProfile');
+  });
   it.each(['dahleAlignmentMarks', 'dahleCutGuides'])('replays the original %s Dahle request with its reviewed hash and key', flag => {
     const read = value => loadPrintCreationIntent({ getItem: () => JSON.stringify(value) }, 'key');
     const marked = { ...request, ...printPaperRequest(DAHLE_A4_PRESET, { [flag]: true }), registrationMarks: false };
@@ -405,6 +417,20 @@ describe('print page storage lifetime', () => {
 it('offers only foil profiles advertised by their supported version', () => {
   expect(availablePrintFoilProfiles({ foilProfiles: ['rainbow-v2', 'surge-v1'] })).toEqual(['surge-v1']);
   expect(availablePrintFoilProfiles()).toEqual([]);
+});
+
+it('offers only text profiles advertised by their supported version', () => {
+  expect(availablePrintTextProfiles({ textProfiles: ['light-v2', 'medium-v1'] })).toEqual(['medium-v1']);
+  expect(availablePrintTextProfiles({ foilProfiles: ['rainbow-v1'] })).toEqual([]);
+  expect(availablePrintTextProfiles()).toEqual([]);
+});
+
+it('labels each foil and text profile saved with a batch', () => {
+  expect(printProfilesLabel({ foilProfile: 'rainbow-v1' })).toBe('Rainbow foil');
+  expect(printProfilesLabel({ textProfile: 'light-v1' })).toBe('Small white text: Light boost');
+  expect(printProfilesLabel({ foilProfile: 'surge-v1', textProfile: 'medium-v1' })).toBe('Surge foil · Small white text: Medium boost');
+  expect(printProfilesLabel({ textProfile: 'medium-v2' })).toBe('');
+  expect(printProfilesLabel(null)).toBe('');
 });
 
 describe('print review filters and shopping', () => {

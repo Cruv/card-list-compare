@@ -773,6 +773,7 @@ describe.each(dahleLayouts)('%s Dahle die-cutter alignment marks', (paperSize, p
     const firstJob = (await first.json()).job;
     expect(firstJob).not.toHaveProperty(guide);
     expect(firstJob).not.toHaveProperty('foilProfile');
+    expect(firstJob).not.toHaveProperty('textProfile');
     const legacyDigest = hash(JSON.stringify({ deckId: null, expectedPlanHash: unmarked.planHash, queueOnReady: false,
       ...requestPaper, registrationMarks: false }));
     expect(db.get('SELECT request_hash FROM print_jobs WHERE id = ?', [firstJob.id]).request_hash).toBe(legacyDigest);
@@ -799,6 +800,7 @@ describe.each(dahleLayouts)('%s Dahle die-cutter alignment marks', (paperSize, p
     expect(queue.ownedPrintManifest(1, null, job.id)).toMatchObject({ [guide]: true, plan: { [guide]: true } });
     expect(queue.ownedPrintManifest(1, null, firstJob.id)).not.toHaveProperty(guide);
     expect(queue.ownedPrintManifest(1, null, firstJob.id)).not.toHaveProperty('foilProfile');
+    expect(queue.ownedPrintManifest(1, null, firstJob.id)).not.toHaveProperty('textProfile');
     expect((await request(`${jobsPath}/${job.id}/queue`, { method: 'POST' })).status).toBe(409);
   });
 
@@ -855,9 +857,83 @@ describe.each(dahleLayouts)('%s Dahle die-cutter alignment marks', (paperSize, p
     expect((await request(`${jobsPath}/${job.id}/queue`, { method: 'POST' })).status).toBe(409);
   });
 
+  it.each([
+    ['light-v1', 'medium-v1', {}],
+    ['medium-v1', 'light-v1', { foilProfile: 'surge-v1' }],
+  ])('binds %s small text instead of %s to review, replay, and the PDF-only batch with %j', async (textProfile, otherProfile, foil) => {
+    const standard = await review(foil);
+    expect(standard.status).toBe(200);
+    const { plan, capabilities } = await standard.json();
+    expect(capabilities.textProfiles).toEqual(['light-v1', 'medium-v1']);
+    expect(plan).not.toHaveProperty('textProfile');
+    const { plan: textPlan } = await (await review({ ...foil, textProfile })).json();
+    const { plan: otherPlan } = await (await review({ ...foil, textProfile: otherProfile })).json();
+    expect(textPlan).toMatchObject({ ...foil, textProfile, recipeId: plan.recipeId });
+    expect(otherPlan).toMatchObject({ ...foil, textProfile: otherProfile, recipeId: plan.recipeId });
+    expect(new Set([plan.planHash, textPlan.planHash, otherPlan.planHash]).size).toBe(3);
+
+    const exact = { ...foil, textProfile, expectedPlanHash: textPlan.planHash, idempotencyKey: crypto.randomUUID() };
+    expect((await submit({ ...exact, expectedPlanHash: plan.planHash })).status).toBe(409);
+    expect((await submit({ ...exact, queueOnReady: true })).status).toBe(409);
+    const created = await submit(exact);
+    expect(created.status).toBe(202);
+    const { job } = await created.json();
+    expect(job).toMatchObject({ ...foil, textProfile, queueOnReady: false });
+    const replay = await submit(exact);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ job: { id: job.id, ...foil, textProfile }, isExisting: true });
+    expect((await submit({ ...exact, textProfile: otherProfile, expectedPlanHash: otherPlan.planHash })).status).toBe(409);
+    expect((await submit({ ...exact, textProfile: undefined, expectedPlanHash: plan.planHash })).status).toBe(409);
+
+    // An older client's request has no key. Its receipt and plan stay the same.
+    const legacy = await submit({ ...foil, expectedPlanHash: plan.planHash, idempotencyKey: crypto.randomUUID() });
+    expect(legacy.status).toBe(202);
+    const { job: standardJob } = await legacy.json();
+    expect(standardJob).not.toHaveProperty('textProfile');
+    const retained = id => {
+      const row = db.get('SELECT request_hash, plan_json FROM print_jobs WHERE id = ?', [id]);
+      const { planHash, registrationMarks: _marks, requesterName: _name, ...frozen } = JSON.parse(row.plan_json);
+      expect(hash(JSON.stringify(frozen))).toBe(planHash);
+      return { requestHash: row.request_hash, frozen };
+    };
+    const saved = retained(job.id), savedStandard = retained(standardJob.id);
+    const receipt = { deckId: null, expectedPlanHash: plan.planHash, queueOnReady: false, ...requestPaper, registrationMarks: false, ...foil };
+    expect(savedStandard.requestHash).toBe(hash(JSON.stringify(receipt)));
+    expect(saved.requestHash).toBe(hash(JSON.stringify({ ...receipt, expectedPlanHash: textPlan.planHash, textProfile })));
+    expect(JSON.stringify(saved.frozen)).toBe(JSON.stringify({ ...savedStandard.frozen, textProfile }));
+
+    services.generatePrintPdfs.mockImplementation(async options => ({ ...await packetPdfs(options, 9), recipe,
+      ...(options.foilProfile ? { foilProfile: options.foilProfile } : {}), ...(options.textProfile ? { textProfile: options.textProfile } : {}) }));
+    await queue.processNextPrintJob();
+    await queue.processNextPrintJob();
+    const calls = services.generatePrintPdfs.mock.calls.map(([options]) => options);
+    expect(calls.filter(options => Object.hasOwn(options, 'textProfile'))).toEqual([expect.objectContaining({ ...foil, textProfile })]);
+    expect(queue.getOwnedPrintJob(1, null, job.id)).toMatchObject({ state: 'ready', ...foil, textProfile, queueOnReady: false });
+    expect(queue.ownedPrintManifest(1, null, job.id)).toMatchObject({ ...foil, textProfile, plan: { ...foil, textProfile } });
+    expect(queue.getOwnedPrintJob(1, null, standardJob.id)).toMatchObject({ state: 'ready' });
+    const standardManifest = queue.ownedPrintManifest(1, null, standardJob.id);
+    expect(standardManifest).not.toHaveProperty('textProfile');
+    expect(standardManifest.plan).not.toHaveProperty('textProfile');
+    const { jobs } = await (await request('/api/print-batches')).json();
+    expect(jobs.find(item => item.id === job.id)).toMatchObject({ ...foil, textProfile });
+    expect(jobs.find(item => item.id === standardJob.id)).not.toHaveProperty('textProfile');
+    expect((await request(`${jobsPath}/${job.id}/queue`, { method: 'POST' })).status).toBe(409);
+  });
+
   it('rejects unknown foil profiles and foil processing on a standard layout before resolving artwork', async () => {
     expect((await review({ foilProfile: 'rainbow' })).status).toBe(400);
     const unsupported = { paperSize, printPreset: paperSize === 'a4' ? 'crowned-a4' : undefined, foilProfile: 'rainbow-v1' };
+    expect((await review(unsupported)).status).toBe(400);
+    expect((await submit({ ...unsupported, idempotencyKey: crypto.randomUUID(), expectedPlanHash: 'a'.repeat(64) })).status).toBe(400);
+    expect(services.fetchCardImageUrls).not.toHaveBeenCalled();
+  });
+
+  it('rejects unknown small text settings and other layouts before resolving artwork', async () => {
+    for (const textProfile of ['light', 'standard', '', null, true, ['light-v1']]) {
+      expect((await review({ textProfile })).status).toBe(400);
+      expect((await submit({ textProfile, idempotencyKey: crypto.randomUUID(), expectedPlanHash: 'a'.repeat(64) })).status).toBe(400);
+    }
+    const unsupported = { paperSize, printPreset: paperSize === 'a4' ? 'crowned-a4' : undefined, textProfile: 'light-v1' };
     expect((await review(unsupported)).status).toBe(400);
     expect((await submit({ ...unsupported, idempotencyKey: crypto.randomUUID(), expectedPlanHash: 'a'.repeat(64) })).status).toBe(400);
     expect(services.fetchCardImageUrls).not.toHaveBeenCalled();
@@ -873,6 +949,23 @@ describe.each(dahleLayouts)('%s Dahle die-cutter alignment marks', (paperSize, p
     await queue.processNextPrintJob();
     expect(queue.getOwnedPrintJob(1, null, job.id)).toMatchObject({
       state: 'failed', artifacts: [], foilProfile, error: 'The PDF generator did not confirm the requested foil color profile',
+    });
+  });
+
+  it.each([
+    ['nothing', { textProfile: 'light-v1' }, {}],
+    ['another setting', { textProfile: 'light-v1' }, { textProfile: 'medium-v1' }],
+    ['only the foil profile', { foilProfile: 'rainbow-v1', textProfile: 'medium-v1' }, { foilProfile: 'rainbow-v1' }],
+    ['an unrequested setting', {}, { textProfile: 'light-v1' }],
+  ])('withholds the batch when the generator acknowledges %s for small text', async (_case, choices, returned) => {
+    const { plan } = await (await review(choices)).json();
+    const created = await submit({ ...choices, expectedPlanHash: plan.planHash, idempotencyKey: crypto.randomUUID() });
+    expect(created.status).toBe(202);
+    const { job } = await created.json();
+    services.generatePrintPdfs.mockImplementationOnce(async options => ({ ...await packetPdfs(options, 9), recipe, ...returned }));
+    await queue.processNextPrintJob();
+    expect(queue.getOwnedPrintJob(1, null, job.id)).toMatchObject({
+      state: 'failed', artifacts: [], ...choices, error: 'The PDF generator did not confirm the requested small white text setting',
     });
   });
 
@@ -903,6 +996,39 @@ describe.each(dahleLayouts)('%s Dahle die-cutter alignment marks', (paperSize, p
     await queue.processNextPrintJob();
     expect(queue.getOwnedPrintJob(1, null, job.id)).toMatchObject({ state: 'ready', foilProfile });
     expect(queue.ownedPrintManifest(1, null, job.id)).toMatchObject({ foilProfile, plan: { foilProfile } });
+  });
+
+  it.each([
+    ['alone', {}],
+    ['with a confirmed foil profile', { foilProfile: 'surge-v1' }],
+  ])('keeps a pending small text request %s recoverable when an older server tries to publish a standard PDF', async (_case, foil) => {
+    const textProfile = 'medium-v1';
+    const { plan } = await (await review({ ...foil, textProfile })).json();
+    const created = await submit({ ...foil, textProfile, expectedPlanHash: plan.planHash, idempotencyKey: crypto.randomUUID() });
+    expect(created.status).toBe(202);
+    const { job } = await created.json();
+    const retainedRow = () => db.get('SELECT state, plan_json, manifest_json, manifest_sha256 FROM print_jobs WHERE id = ?', [job.id]);
+    const preparing = retainedRow();
+    const databasePath = join(dir, 'db.sqlite');
+    const durableBefore = readFileSync(databasePath);
+    expect(preparing).toMatchObject({ state: 'preparing', manifest_json: null, manifest_sha256: null });
+    const oldManifest = { version: 1, jobId: job.id, plan: JSON.parse(preparing.plan_json), ...foil, recipe };
+    for (const manifest of [oldManifest, { ...oldManifest, textProfile: 'light-v1' }]) {
+      const bytes = JSON.stringify(manifest);
+      expect(() => db.runTransaction([{
+        sql: "UPDATE print_jobs SET state = 'ready', manifest_json = ?, manifest_sha256 = ? WHERE id = ? AND state = 'preparing'",
+        params: [bytes, hash(bytes), job.id],
+      }])).toThrow(/small white text/i);
+      expect(retainedRow()).toEqual(preparing);
+      expect(readFileSync(databasePath).equals(durableBefore)).toBe(true);
+    }
+
+    services.generatePrintPdfs.mockImplementationOnce(async options => ({
+      ...await packetPdfs(options, 9), recipe, ...foil, textProfile: options.textProfile,
+    }));
+    await queue.processNextPrintJob();
+    expect(queue.getOwnedPrintJob(1, null, job.id)).toMatchObject({ state: 'ready', ...foil, textProfile });
+    expect(queue.ownedPrintManifest(1, null, job.id)).toMatchObject({ ...foil, textProfile, plan: { ...foil, textProfile } });
   });
 
   it('rejects the preset with the other stock before resolving artwork', async () => {

@@ -19,6 +19,24 @@ Compare samples after drying under the same light and at a tilt. These are
 starting points for the stock and printer. Epson's driver still handles printer
 color. [Epson color settings](https://files.support.epson.com/docid/cpd5/cpd59879/source/printers/source/printing_software/mac_fy13/references/color_management_options_mac_fy13.html)
 
+## Small white text
+
+Ink can spread into small white text on dark card areas and fill it in. Choose
+**Light boost** or **Medium boost** under **Small white text** in a Dahle print
+review or when regenerating a saved batch. Both thicken small white text on dark
+areas and smooth larger white lettering on Scryfall images, on fronts and backs.
+Medium applies the stronger change. **Standard** leaves the text unchanged. You
+can combine this setting with either foil choice and with the strip guides.
+The page label names the boost.
+
+Print one **Standard** sheet and one boosted sheet first, using the same paper and
+printer settings, and compare them after drying. Saved MPC artwork is not changed.
+The setting cannot add detail missing from the scan. It looks for lines of light
+letters on dark areas, so a very short line or light text over a busy or bright
+background can stay as it was. Boosted PDFs are about twice as large and take a
+little longer to generate. Split a double-sided batch of more than about 200
+boosted cards if it reports that the PDF is too large.
+
 ## Print and cut
 
 Print on the matching portrait paper size in bordered mode at **Actual Size (100%)**. Turn off Fit to Page,

@@ -30,7 +30,7 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const capabilities = { canQueue: true, stationConfigured: true, paperSizes: ['letter'],
   printPresets: ['crowned-a4', 'crowned-a4-portrait-six', 'dahle-a4-punch', 'dahle-letter-punch'],
-  foilProfiles: ['rainbow-v1', 'surge-v1'] };
+  foilProfiles: ['rainbow-v1', 'surge-v1'], textProfiles: ['light-v1', 'medium-v1'] };
 const generator = { available: true, updating: false, revision: 'fixture' };
 const station = { online: true, loadedPaperSize: 'a4', loadedPrintPreset: 'crowned-a4-portrait-six',
   supportedRecipeIds: ['household-letter-v6', 'household-crowned-a4-portrait-six-v1'] };
@@ -39,6 +39,7 @@ const markOff = '0'.repeat(64);
 const dahleHash = 'd'.repeat(64);
 const dahleMarkedHash = 'e'.repeat(64);
 const dahleFoilHash = 'f'.repeat(64);
+const dahleTextHash = '8'.repeat(64);
 const manifestSha256 = 'b'.repeat(64);
 const cards = [{
   selectionKey: 'sol-ring', displayName: 'Sol Ring', quantity: 7, setCode: 'c21', collectorNumber: '263', isDFC: false,
@@ -67,6 +68,7 @@ try {
     const downloaded = [];
     let derived;
     let offeredFoilProfiles = capabilities.foilProfiles;
+    let offeredTextProfiles = capabilities.textProfiles;
     let blockArt = !tracked;
     let loseFirstResponse = !tracked;
     const markedPreview = Promise.withResolvers();
@@ -101,7 +103,7 @@ try {
         if (url.pathname === '/api/manasync/print-queue') return send({ items: [] });
         if (url.pathname === `${scope}/activity`) return send({
           activeCount: jobs.length, jobs, watchedJobs: jobs, watching: false,
-          capabilities: { ...capabilities, foilProfiles: offeredFoilProfiles }, generator, station,
+          capabilities: { ...capabilities, foilProfiles: offeredFoilProfiles, textProfiles: offeredTextProfiles }, generator, station,
         });
         if (url.pathname === scope && request.method() === 'GET') return send({ jobs, capabilities, generator });
         if (url.pathname === `${scope}/${originalId}/alternate-layout/preview`) {
@@ -116,14 +118,14 @@ try {
             capabilities, generator, layout: { frontSheets: dahle ? 2 : 3, backSheets: dahle ? 1 : 2 }, artworkFailures: failures,
             sourceJobId: originalId, sourceManifestSha256: manifestSha256,
             plan: { ...body, totalCopies: 15, readyToGenerate: !failures.length, resolvedCards: cards,
-              planHash: dahle ? [body.foilProfile && dahleFoilHash, body.dahleCutGuides && dahleMarkedHash, dahleHash].find(Boolean)
+              planHash: dahle ? [body.textProfile && dahleTextHash, body.foilProfile && dahleFoilHash, body.dahleCutGuides && dahleMarkedHash, dahleHash].find(Boolean)
                 : portraitSix && !body.registrationMarks ? markOff : markOn },
           });
         }
         if (url.pathname === `${scope}/${originalId}/alternate-layout`) {
           const body = request.postDataJSON();
           assert.equal(request.headers().authorization, 'Bearer print-layout-fixture');
-          const optionalKeys = tracked ? [] : ['dahleCutGuides', 'foilProfile'];
+          const optionalKeys = tracked ? [] : ['dahleCutGuides', 'foilProfile', 'textProfile'];
           assert.deepEqual(Object.keys(body).sort(), [...optionalKeys, 'expectedPlanHash', 'idempotencyKey', 'paperSize', 'printPreset', 'registrationMarks'].sort());
           assert.match(body.idempotencyKey, /^[a-f0-9]{48}$/);
           createRequests.push(body);
@@ -159,6 +161,7 @@ try {
       const paper = dialog.getByRole('combobox', { name: 'Paper and layout' });
       const dieMarks = dialog.getByRole('checkbox', { name: 'Include strip cut lines and R3 corner guides' });
       const foil = dialog.getByRole('combobox', { name: 'Artwork color', exact: true });
+      const smallText = dialog.getByRole('combobox', { name: 'Small white text', exact: true });
       const counts = dialog.locator('.print-regeneration-counts dd');
       const generate = dialog.getByRole('button', { name: 'Generate PDFs', exact: true });
       await current.getByText('Fronts are printed. Backs are saved for later.', { exact: true }).waitFor();
@@ -191,6 +194,7 @@ try {
         await dialog.getByText(failure.reason).waitFor();
         assert.equal(await generate.isDisabled(), true);
         assert.equal(await foil.count(), 0);
+        assert.equal(await smallText.count(), 0);
         assert.deepEqual(createRequests, []);
         assert.deepEqual(queueRequests, []);
         blockArt = false;
@@ -209,19 +213,24 @@ try {
         assert.deepEqual(await counts.allTextContents(), ['15', '2', '1']);
         assert.equal(previewRequests.at(-1).dahleCutGuides, undefined);
         assert.equal(await foil.inputValue(), '');
+        assert.equal(await smallText.inputValue(), '');
+        assert.equal('textProfile' in previewRequests.at(-1), false);
         await dieMarks.check();
         await dialog.getByText(/Checking the original artwork and layout/).waitFor();
         await foil.selectOption('surge-v1');
+        await smallText.selectOption('medium-v1');
         assert.equal(await generate.isDisabled(), true);
         assert.deepEqual(createRequests, []);
         markedPreview.resolve();
         await counts.first().waitFor();
         assert.deepEqual(await counts.allTextContents(), ['15', '2', '1']);
         assert.equal(previewRequests.at(-1).foilProfile, 'surge-v1');
+        assert.equal(previewRequests.at(-1).textProfile, 'medium-v1');
       } else {
         await paper.selectOption('crowned-a4-portrait-six');
         assert.equal(await dieMarks.count(), 0);
         assert.equal(await foil.count(), 0);
+        assert.equal(await smallText.count(), 0);
         await dialog.getByRole('checkbox', { name: 'Include Cameo registration marks' }).uncheck();
         await counts.first().waitFor();
         assert.deepEqual(await counts.allTextContents(), ['15', '3', '2']);
@@ -235,12 +244,14 @@ try {
       if (!tracked) {
         await dialog.getByRole('alert').getByText(/Network error/).waitFor();
         const originalRequest = structuredClone(createRequests[0]);
-        assert.equal(originalRequest.expectedPlanHash, dahleFoilHash);
+        assert.equal(originalRequest.expectedPlanHash, dahleTextHash);
         assert.equal(originalRequest.paperSize, 'letter');
         assert.equal(originalRequest.registrationMarks, false);
         assert.equal(originalRequest.dahleCutGuides, true);
         assert.equal(originalRequest.foilProfile, 'surge-v1');
+        assert.equal(originalRequest.textProfile, 'medium-v1');
         offeredFoilProfiles = [];
+        offeredTextProfiles = undefined;
         await page.reload();
         await open.click();
         assert.equal(await paper.inputValue(), 'dahle-letter-punch');
@@ -249,6 +260,8 @@ try {
         assert.equal(await dieMarks.isDisabled(), true);
         assert.equal(await foil.inputValue(), 'surge-v1');
         assert.equal(await foil.isDisabled(), true);
+        assert.equal(await smallText.inputValue(), 'medium-v1');
+        assert.equal(await smallText.isDisabled(), true);
         await dialog.getByText(/Cut the strips on the Dahle using the guides on your PDF/).waitFor();
         await dialog.getByRole('button', { name: 'Retry same layout request' }).click();
         await current.getByRole('heading', { name: 'Alternate-layout fixture' }).waitFor();
@@ -296,14 +309,14 @@ try {
         assert.deepEqual(queueRequests, [newId]);
       } else {
         await current.getByText(/Dahle strip cut lines and R3 corner guides/).waitFor();
-        await current.getByText(/Surge foil/).waitFor();
+        await current.getByText(/Surge foil · Small white text: Medium boost/).waitFor();
         assert.equal(await current.getByRole('button', { name: 'Send to Mac' }).count(), 0);
       }
       await current.getByRole('link', { name: /source batch/ }).click();
       await current.getByText('Fronts are printed. Backs are saved for later.', { exact: true }).waitFor();
       console.log(tracked
         ? 'Tracked batch retained its paired art and parked backs. Only the explicit fake Send to Mac action queued the new batch.'
-        : 'Mobile standalone review kept legacy pending Dahle guides off and started fresh Dahle previews with guides on. Toggling updated the review, and reload retried the exact marked Surge foil request.');
+        : 'Mobile standalone review kept legacy pending Dahle guides off and started fresh Dahle previews with guides on. Toggling updated the review, and reload retried the exact marked Surge foil and Medium boost request.');
     } finally { markedPreview.resolve(); await page.close(); }
   }
 } finally {

@@ -7,12 +7,14 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject, RectangleObject
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from printGeneratorWorker import (CROWNED_LANDSCAPE, DAHLE_A4_PUNCH, DAHLE_LETTER_PUNCH, POINTS_PER_MM,
-                                  chunk, compensate_foil, dahle_face, identify_pages, image_copy, merge, mirror_artwork_edges, proof,
+                                  boost_light_text, chunk, compensate_foil, connected_shapes, dahle_face, identify_pages, image_copy,
+                                  merge, mirror_artwork_edges, proof,
                                   repair_scan_fringe, stack, validate_pdf)
 
 
@@ -47,7 +49,7 @@ class DahlePunchTests(unittest.TestCase):
 
     def render(self, name, cards, *, double_faced=False, mixed=False, alignment_marks=None, cut_guides=None, paper=None,
                requester="Fixture", batch="Dahle test", page_label="CLC full or partial", generated_date=None,
-               foil_profile=None):
+               foil_profile=None, text_profile=None):
         directory = self.directory / name
         directory.mkdir()
         packing = {"sheetPacking": "double-faced-first"} if mixed else {}
@@ -55,6 +57,8 @@ class DahlePunchTests(unittest.TestCase):
         guides = {} if cut_guides is None else {"dahleCutGuides": cut_guides}
         identification = {"version": 1, "requesterName": requester, "batchName": batch}
         finish = {"foilProfile": foil_profile} if foil_profile is not None else {}
+        if text_profile is not None:
+            finish["textProfile"] = text_profile
         if generated_date is not None:
             identification["generatedDate"] = generated_date
         chunk({"directory": str(directory), **(paper or self.paper), **packing, **alignment, **guides, **finish,
@@ -77,6 +81,10 @@ class DahlePunchTests(unittest.TestCase):
             self.assertEqual(result["foilProfile"], foil_profile)
         else:
             self.assertNotIn("foilProfile", result)
+        if text_profile is not None:
+            self.assertEqual(result["textProfile"], text_profile)
+        else:
+            self.assertNotIn("textProfile", result)
         return directory / "sheet.pdf"
 
     def test_foil_compensation_keeps_neutrals_and_bounds_gamut_with_distinct_midtone_and_chroma_lifts(self):
@@ -133,6 +141,299 @@ class DahlePunchTests(unittest.TestCase):
             with self.subTest(paper=paper, profile=profile):
                 with self.assertRaisesRegex(ValueError, "supported Dahle foil profile"):
                     chunk({"directory": str(self.directory), **paper, "foilProfile": profile})
+
+    @staticmethod
+    def text_card(*, paper="black", ink="white", size=(745, 1040)):
+        """A Scryfall-sized scan with rules text, a bold title, a mana symbol and plain artwork."""
+        card = Image.new("RGB", size, "#5a3020")
+        draw = ImageDraw.Draw(card)
+        draw.rectangle((40, 60, 700, 120), fill=paper)
+        draw.text((60, 72), "Heavy Title Line", font=ImageFont.load_default(30), fill=ink, stroke_width=1, stroke_fill=ink)
+        draw.rectangle((40, 640, 700, 900), fill=paper)
+        for row, text in enumerate(("When this creature enters, draw a card.", "Until end of turn, it gains flying.")):
+            draw.text((60, 660 + 26 * row), text, font=ImageFont.load_default(18), fill=ink)
+        draw.ellipse((60, 760, 88, 788), fill=ink)
+        draw.rectangle((72, 764, 76, 784), fill=paper)
+        draw.text((94, 763), ": Add one mana of any color.", font=ImageFont.load_default(18), fill=ink)
+        draw.rectangle((300, 300, 420, 420), fill="white")
+        return card
+
+    def test_text_boost_thickens_only_small_light_letters_and_keeps_bold_weight(self):
+        def box_at_double_size(box):
+            return [value * 2 for value in box]
+
+        def lit(image, box):
+            histogram = image.convert("L").crop(box_at_double_size(box)).histogram()
+            return sum(level * count for level, count in enumerate(histogram))
+
+        with self.text_card() as card:
+            plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+            light, medium = (boost_light_text(card, profile) for profile in ("light-v1", "medium-v1"))
+        rules, title, symbol = (50, 650, 690, 720), (50, 65, 690, 115), (58, 758, 90, 790)
+        for boosted in (light, medium):
+            self.assertEqual(boosted.size, plain.size)
+            self.assertAlmostEqual(lit(boosted, title) / lit(plain, title), 1, delta=0.06)
+            for unchanged in ((0, 130, 745, 630), (0, 910, 745, 1040), symbol):
+                box = box_at_double_size(unchanged)
+                self.assertEqual(boosted.crop(box).tobytes(), plain.crop(box).tobytes())
+        self.assertGreater(lit(light, rules), 1.08 * lit(plain, rules))
+        self.assertGreater(lit(medium, rules), 1.02 * lit(light, rules))
+        # Letters grow by a fraction of a source pixel, so the gaps between them stay open.
+        self.assertLess(lit(medium, rules), 1.6 * lit(plain, rules))
+
+    @staticmethod
+    def difference(first, second, box=None):
+        first, second = (np.asarray(image.convert("RGB").crop(box), dtype=np.int16) for image in (first, second))
+        return np.abs(first - second)
+
+    def test_text_boost_keeps_text_and_artwork_in_place(self):
+        with self.text_card() as card:
+            for name, box in (("rules", (100, 1300, 1400, 1430)), ("title", (100, 130, 1400, 230))):
+                plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+                for profile in ("light-v1", "medium-v1"):
+                    boosted = boost_light_text(card, profile)
+                    offsets = {(x, y): self.difference(boosted, ImageChops.offset(plain, x, y), box).mean()
+                               for x in (-1, 0, 1) for y in (-1, 0, 1)}
+                    with self.subTest(line=name, profile=profile):
+                        self.assertEqual(min(offsets, key=offsets.get), (0, 0))
+
+    def test_text_boost_grows_letters_evenly_in_every_direction(self):
+        with self.text_card() as card:
+            for profile in ("light-v1", "medium-v1"):
+                boosted = boost_light_text(card, profile)
+                for turn in (ImageOps.mirror, ImageOps.flip):
+                    with self.subTest(profile=profile, turn=turn.__name__):
+                        self.assertLess(self.difference(turn(boost_light_text(turn(card), profile)), boosted, (100, 1300, 1400, 1430)).mean(), .5)
+
+    def test_text_boost_smooths_bold_letters_without_changing_their_shape_or_surroundings(self):
+        card = Image.new("RGB", (745, 1040), "#7a6a8c")
+        # A soft light as bright as the letters reaches the last descender.
+        ImageDraw.Draw(card).rectangle((380, 100, 500, 180), fill="white")
+        card = card.filter(ImageFilter.GaussianBlur(4))
+        ImageDraw.Draw(card).text((60, 72), "Geiger, Bold Sage of Loops", font=ImageFont.load_default(30), fill="white",
+                                  stroke_width=1, stroke_fill="white")
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        boosted = boost_light_text(card, "light-v1")
+        title = (100, 130, 760, 230)
+        self.assertGreater((self.difference(boosted, plain, title) > 20).mean(), .002)
+        before, after = (np.asarray(image.convert("L").crop(title)) for image in (plain, boosted))
+        self.assertGreater(((before > 180) & (after > 180)).sum() / ((before > 180) | (after > 180)).sum(), .93)
+        # Same number of letters and dots, and of counters such as the holes in g, e and o.
+        for shapes in ((before > 180, after > 180), (before <= 180, after <= 180)):
+            self.assertEqual(*(len(connected_shapes(shape)[1]) for shape in shapes))
+        # No dark or light rim around the letters.
+        self.assertGreaterEqual(int(after.min()), int(before.min()) - 8)
+        near = np.asarray(Image.fromarray((before > 140) | (after > 140)).filter(ImageFilter.MaxFilter(13)))
+        self.assertLessEqual(self.difference(boosted, plain, title)[~near].max(), 1)
+        touched = [np.asarray(image.convert("L").crop((780, 150, 840, 230))) for image in (plain, boosted)]
+        self.assertGreater(touched[1][touched[0] > 250].min(), 245)
+
+    def test_text_boost_leaves_mana_symbols_alone_but_not_a_capital_o(self):
+        for name, size, weight, disc, color, ink in (
+                ("thin line", 18, 0, 22, "#cbc2bf", "white"), ("bold line", 28, 1, 29, "#cbc2bf", "white"),
+                ("white symbol", 22, 0, 25, "white", "white"), ("dim line", 18, 0, 22, "#cec8c6", "#e8e8e8")):
+            card = Image.new("RGB", (745, 1040), "black")
+            draw = ImageDraw.Draw(card)
+            style = {"font": ImageFont.load_default(size), "stroke_width": weight}
+            left = draw.textbbox((60, 660), "Pay again", **style)[2] + 8
+            bottom = draw.textbbox((60, 660), "Pa", font=style["font"])[3] + 4
+            draw.text((60, 660), "Pay again", fill=ink, stroke_fill=ink, **style)
+            draw.text((left + disc + 8, 660), "lands you own", fill=ink, stroke_fill=ink, **style)
+            draw.ellipse((left, bottom - disc + 1, left + disc - 1, bottom), fill=color)
+            draw.rectangle((left + disc // 2 - 2, bottom - disc + 6, left + disc // 2 + 1, bottom - 5), fill="black")
+            plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+            symbol = (2 * left, 2 * (bottom - disc), 2 * (left + disc), 2 * bottom + 2)
+            for profile in ("light-v1", "medium-v1"):
+                boosted = boost_light_text(card, profile)
+                with self.subTest(symbol=name, profile=profile):
+                    self.assertGreater(self.difference(boosted, plain, (120, 1300, symbol[0] - 16, 1400)).max(), 40)
+                    self.assertEqual(self.difference(boosted, plain, symbol).max(), 0)
+        card = Image.new("RGB", (745, 1040), "black")
+        draw = ImageDraw.Draw(card)
+        font = ImageFont.load_default(27)
+        draw.text((60, 660), "Only one O in a line", font=font, fill="white")
+        left = draw.textbbox((60, 660), "Only one ", font=font)[2]
+        self.assertGreater(self.difference(boost_light_text(card, "light-v1"), card.resize((1490, 2080), Image.Resampling.LANCZOS),
+                                           (2 * left, 1300, 2 * left + 12, 1400)).max(), 40)
+
+    def test_text_boost_does_not_redraw_background_grain_or_faded_letters(self):
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        grain = np.random.default_rng(7).integers(-45, 46, (1040, 745, 1), dtype=np.int16)
+        textured = Image.fromarray((118 + grain).repeat(3, axis=2).clip(0, 255).astype(np.uint8))
+        faded = Image.new("RGB", (745, 1040), "black")
+        for name, card, text in (("grain", textured, "Land of Power and Plants"), ("faded", faded, "TRIP MINING TOWN")):
+            draw = ImageDraw.Draw(card)
+            if name == "grain":
+                draw.text((63, 75), text, fill="black", stroke_fill="black", **style)
+            draw.text((60, 72), text, fill="white", stroke_fill="white", **style)
+            box = draw.textbbox((60, 72), text[0], **style)
+            if name == "faded":
+                # Artwork dims the left arm of the first letter, as on a name that runs behind the picture.
+                shade = np.asarray(card).astype(np.float32)
+                shade[:, :int(box[0] + .4 * (box[2] - box[0]))] *= .65
+                card = Image.fromarray(shade.astype(np.uint8))
+                area = (2 * box[0] - 8, 150, 2 * box[2] - 4, 220)
+            else:
+                area = (100, 130, 1100, 230)
+            # A second line proves that the card itself is boosted.
+            ImageDraw.Draw(card).rectangle((40, 640, 700, 720), fill="black")
+            ImageDraw.Draw(card).text((60, 660), "Until end of turn, it gains flying.", font=ImageFont.load_default(18), fill="white")
+            plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+            boosted = boost_light_text(card, "light-v1")
+            with self.subTest(name=name):
+                self.assertGreater(self.difference(boosted, plain, (100, 1300, 1400, 1430)).max(), 40)
+                self.assertLessEqual(self.difference(boosted, plain, area).max(), 10)
+
+    def test_text_boost_leaves_a_line_alone_when_frame_texture_joins_its_letters(self):
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        for name, veins in (("textured", True), ("clean", False)):
+            card = Image.new("RGB", (745, 1040), "#503038")
+            draw = ImageDraw.Draw(card)
+            text = "Phil Foglio Illus"
+            if veins:
+                # Pale veins of the frame run into a few letters. No single letter has much of them.
+                for index in (1, 3, 5, 8, 12, 14):
+                    _, top, right, _ = draw.textbbox((60 + draw.textlength(text[:index], font=style["font"]), 72), text[index], **style)
+                    draw.line((right - 3, top + 2, right + 2, top - 3), fill="#afafaf", width=2)
+            draw.text((60, 72), text, fill="white", stroke_fill="white", **style)
+            plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+            boosted = boost_light_text(card, "light-v1")
+            change = 0 if boosted is None else self.difference(boosted, plain, (100, 120, 700, 240)).max()
+            with self.subTest(name=name):
+                if veins:
+                    self.assertLessEqual(change, 4)
+                else:
+                    self.assertGreater(change, 40)
+
+    def test_text_boost_keeps_shaded_artwork_beside_a_bold_line(self):
+        card = Image.new("RGB", (745, 1040), "black")
+        draw = ImageDraw.Draw(card)
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        draw.text((60, 72), "Creature of Loops", fill="white", stroke_fill="white", **style)
+        left = draw.textbbox((60, 72), "Creature of Loops", **style)[2] + 8
+        # White hatching on gray, as in a pen drawing.
+        draw.rectangle((left, 88, left + 47, 98), fill="#787878")
+        draw.rectangle((left, 88, left + 47, 89), fill="white")
+        for x in range(left, left + 48, 4):
+            draw.rectangle((x, 88, x + 2, 98), fill="white")
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        boosted = boost_light_text(card, "light-v1")
+        self.assertGreater(self.difference(boosted, plain, (100, 130, 2 * left - 20, 230)).max(), 40)
+        self.assertLessEqual(self.difference(boosted, plain, (2 * left - 4, 130, 2 * left + 110, 230)).max(), 15)
+
+    def test_text_boost_keeps_the_tone_of_each_bold_letter_and_skips_duller_frame_parts(self):
+        card = Image.new("RGB", (745, 1040), "#302040")
+        draw = ImageDraw.Draw(card)
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        draw.text((60, 72), "Creature of", fill="white", stroke_fill="white", **style)
+        gray, plate = draw.textbbox((60, 72), "Creature of ", **style)[2], (40, 78, 49, 106)
+        draw.text((gray, 72), "Loops", fill="#e4e4e4", stroke_fill="#e4e4e4", **style)
+        draw.rectangle(plate, fill="#c8c8c8")
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        boosted = boost_light_text(card, "light-v1")
+        self.assertEqual(self.difference(boosted, plain, (74, 150, 104, 216)).max(), 0)
+        word = (2 * gray, 140, 2 * gray + 200, 230)
+        self.assertGreater(self.difference(boosted, plain, word).max(), 20)
+        inside = [np.asarray(image.convert("L").crop(word)) for image in (plain, boosted)]
+        inside = [np.median(image[inside[0] > 215]) for image in inside]
+        self.assertAlmostEqual(inside[1], inside[0], delta=6)
+
+    def test_text_boost_includes_descenders_dashes_and_short_last_words(self):
+        card = Image.new("RGB", (745, 1040), "black")
+        draw = ImageDraw.Draw(card)
+        font = ImageFont.load_default(18)
+        rows = ("Whenever you gain life, each other player", "discards a card and you draw cards equal to", "four.")
+        for row, text in enumerate(rows):
+            draw.text((60, 660 + 26 * row), text, font=font, fill="white")
+        end = draw.textbbox((60, 660), rows[0], font=font)[2]
+        draw.rectangle((end + 6, 670, end + 18, 671), fill="white")
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        boosted = boost_light_text(card, "light-v1")
+        y = draw.textbbox((60, 660), "Whenever ", font=font)[2]
+        base = draw.textbbox((60, 660), "W", font=font)[3]
+        for name, box in (("descender", (2 * y, 2 * base + 3, 2 * y + 20, 2 * base + 9)), ("dash", (2 * end + 10, 1330, 2 * end + 40, 1352)),
+                          ("last word", (118, 1424, 160, 1460))):
+            with self.subTest(name=name):
+                self.assertGreater(self.difference(boosted, plain, box).max(), 40)
+
+    def test_text_boost_strengthens_gray_collector_lines_only_in_a_black_border(self):
+        for paper, ink, changes in (("black", "#808080", True), ("#4a3a5c", "#a0a0a0", False)):
+            card = Image.new("RGB", (745, 1040), paper)
+            ImageDraw.Draw(card).text((60, 985), "R 0123 SET EN Artist Name Here", font=ImageFont.load_default(14), fill=ink)
+            boosted = boost_light_text(card, "light-v1")
+            with self.subTest(paper=paper):
+                self.assertEqual(boosted is not None, changes)
+
+    def test_text_boost_leaves_artwork_without_light_text_alone(self):
+        blank = Image.new("RGB", (745, 1040), "black")
+        dots = blank.copy()
+        for y in range(4, 1040, 8):
+            for x in range(4, 745, 8):
+                dots.paste("white", (x, y, x + 4, y + 4))
+        for name, card in (("blank", blank), ("dark text", self.text_card(paper="white", ink="black")),
+                           ("light ground", self.text_card(paper="#b8b8b8")),
+                           ("dense pattern", dots), ("tiny", Image.new("RGB", (8, 8), "white"))):
+            with self.subTest(name=name):
+                self.assertIsNone(boost_light_text(card, "medium-v1"))
+
+    def test_text_boost_applies_only_to_standard_scryfall_scans(self):
+        path = self.directory / "text.png"
+        self.text_card().save(path)
+        for source, options in (("scryfall", {}), ("saved-mpc", {}), (None, {}), ("scryfall", {"meld_result": True})):
+            with self.subTest(source=source, options=options):
+                plain, details, size = dahle_face(path, source, self.bleed, **options)
+                boosted, boosted_details, boosted_size = dahle_face(path, source, self.bleed, text_profile="light-v1", **options)
+                self.assertEqual(boosted_details, details)
+                if source == "scryfall" and not options:
+                    self.assertEqual((plain["/Width"], boosted["/Width"]), (745 + 2 * 18, 2 * 745 + 2 * 36))
+                    # The trim keeps its scale and center; only the clipped bleed may round differently.
+                    for actual, expected in zip(boosted_size, size):
+                        self.assertAlmostEqual(actual, expected, delta=0.1)
+                    # Same place on the card at half scale, and no visible compression around the letters.
+                    images = [Image.open(BytesIO(image._data)).convert("RGB") for image in (plain, boosted)]
+                    self.assertLess(self.difference(images[1].reduce(2), images[0], (300, 280, 460, 460)).max(), 60)
+                    expected = boost_light_text(self.text_card(), "light-v1")
+                    actual = images[1].crop((36, 36, 36 + expected.width, 36 + expected.height))
+                    self.assertLess(self.difference(actual, expected, (100, 1300, 1400, 1430)).mean(), .8)
+                else:
+                    self.assertEqual(boosted_size, size)
+                    self.assertEqual(boosted._data, plain._data)
+        for size in ((488, 680), (1490, 2080)):
+            with self.subTest(size=size):
+                scan = self.directory / f"{size[0]}.png"
+                self.text_card().resize(size).save(scan)
+                self.assertEqual(dahle_face(scan, "scryfall", self.bleed, text_profile="light-v1")[0]._data,
+                                 dahle_face(scan, "scryfall", self.bleed)[0]._data)
+
+    def test_text_profiles_cover_both_faces_combine_with_foil_and_name_the_setting(self):
+        path = self.directory / "text.png"
+        self.text_card().save(path)
+        cards = [{"id": str(index), "frontPath": str(path), "backPath": str(path),
+                  "frontSource": "scryfall", "backSource": "scryfall"} for index in range(2)]
+        for paper in (self.paper, self.letter_paper):
+            name = paper["paperSize"]
+            baseline = self.render(f"{name}-text-standard", cards, paper=paper, double_faced=True, cut_guides=True)
+            for profile, label, foil in (("light-v1", "Light text boost", None), ("medium-v1", "Medium text boost", "rainbow-v1")):
+                with self.subTest(paper=name, profile=profile):
+                    sheet = self.render(f"{name}-text-{profile}", cards, paper=paper, double_faced=True, cut_guides=True,
+                                        foil_profile=foil, text_profile=profile, generated_date="2026-11-20")
+                    self.assertEqual(json.loads((sheet.parent / "result.json").read_text())["images"],
+                                     json.loads((baseline.parent / "result.json").read_text())["images"])
+                    with PdfReader(baseline) as original, PdfReader(sheet) as adjusted:
+                        for before, after in zip(original.pages, adjusted.pages):
+                            self.assertIn(label, after.extract_text())
+                            self.assertEqual("Rainbow foil" in after.extract_text(), foil is not None)
+                            self.assertEqual([op for op in before.get_contents().operations if op[1] == b"re"],
+                                             [op for op in after.get_contents().operations if op[1] == b"re"])
+                            for old_image, new_image in zip(before.images, after.images):
+                                self.assertEqual(new_image.image.size, tuple(2 * side for side in old_image.image.size))
+
+    def test_text_profiles_require_dahle_and_reject_unknown_profiles(self):
+        for paper, profile in (({"paperSize": "letter"}, "light-v1"), (self.paper, "light"), (self.paper, None),
+                               (self.letter_paper, []), (self.letter_paper, True)):
+            with self.subTest(paper=paper, profile=profile):
+                with self.assertRaisesRegex(ValueError, "supported Dahle small text profile"):
+                    chunk({"directory": str(self.directory), **paper, "textProfile": profile})
 
     @staticmethod
     def mm_operators(page, operator):

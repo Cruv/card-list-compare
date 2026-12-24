@@ -19,6 +19,18 @@ export const foilProfileLabel = value => isFoilProfile(value) ? PRINT_FOIL_PROFI
 export const availablePrintFoilProfiles = capabilities => Object.keys(PRINT_FOIL_PROFILES)
   .filter(profile => Array.isArray(capabilities?.foilProfiles) && capabilities.foilProfiles.includes(profile));
 
+export const PRINT_TEXT_PROFILES = Object.freeze({
+  'light-v1': 'Light boost',
+  'medium-v1': 'Medium boost',
+});
+export const isTextProfile = value => typeof value === 'string' && Object.hasOwn(PRINT_TEXT_PROFILES, value);
+export const textProfileLabel = value => isTextProfile(value) ? PRINT_TEXT_PROFILES[value] : undefined;
+export const availablePrintTextProfiles = capabilities => Object.keys(PRINT_TEXT_PROFILES)
+  .filter(profile => Array.isArray(capabilities?.textProfiles) && capabilities.textProfiles.includes(profile));
+
+export const printProfilesLabel = batch => [foilProfileLabel(batch?.foilProfile),
+  isTextProfile(batch?.textProfile) && `Small white text: ${textProfileLabel(batch.textProfile)}`].filter(Boolean).join(' · ');
+
 const { bleed, page, letterPage, rows, trim } = dahleA4PunchGeometry;
 const dahleStripWidth = trim[1] + 2 * bleed;
 const dahleLayout = ([width, height]) => Object.freeze({

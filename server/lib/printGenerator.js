@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { PrintGeneratorRuntime, runPrintCommand } from './printGeneratorRuntime.js';
 import { createPrintProofs } from './printProof.js';
 import { DOUBLE_FACED_FIRST } from './printWorkflow.js';
-import { PRINT_PRESETS as PAPER_PRESETS, CROWNED_LANDSCAPE_PRESET, CROWNED_PORTRAIT_SIX_PRESET, DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads } from './printPaper.js';
+import { PRINT_PRESETS as PAPER_PRESETS, CROWNED_LANDSCAPE_PRESET, CROWNED_PORTRAIT_SIX_PRESET, DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, textProfileOptions } from './printPaper.js';
 import crownedPortraitGeometry from './crownedPortraitGeometry.json' with { type: 'json' };
 import dahleA4PunchGeometry from './dahleA4PunchGeometry.json' with { type: 'json' };
 
@@ -146,7 +146,7 @@ export function createPrintGenerator(options = {}) {
     },
     async generate({ cards, outputDir, signal, onProgress = () => {}, maxOutputBytes = MAX_OUTPUT_BYTES,
       batchLabel = 'CLC', requesterName, batchName, paperSize = 'letter', printPreset, sheetPacking, registrationMarks = true,
-      dahleAlignmentMarks, dahleCutGuides, foilProfile }) {
+      dahleAlignmentMarks, dahleCutGuides, foilProfile, textProfile }) {
       if (typeof registrationMarks !== 'boolean') throw new Error('registrationMarks must be true or false');
       if (typeof paperSize !== 'string' || !Object.hasOwn(PRINT_RECIPES, paperSize)) {
         throw new Error('Paper size must be Letter or A4');
@@ -158,6 +158,7 @@ export function createPrintGenerator(options = {}) {
       const includeMarks = !isDahlePrintPreset(printPreset) && registrationMarks;
       const guides = dahleGuideOptions(printPreset, { dahleAlignmentMarks, dahleCutGuides });
       const color = foilProfileOptions(printPreset, { foilProfile });
+      const text = textProfileOptions(printPreset, { textProfile });
       const paper = { paperSize, ...(printPreset ? { printPreset } : {}) };
       const plan = planPrintSheets(cards, recipe, sheetPacking);
       const packets = plan.filter(group => group.kind === 'dfc');
@@ -224,7 +225,7 @@ export function createPrintGenerator(options = {}) {
             await fs.writeFile(input, JSON.stringify({ cards: chunk, source: path.join(captured.directory, 'source'),
               label: sheetLabel, printedIdentification, pageLabels: chunkLabels, ...paper, sheetPacking,
               ...(includeMarks ? {} : { registrationMarks: false }),
-              ...guides, ...color,
+              ...guides, ...color, ...text,
               directory: chunkDirectory, doubleFaced: group.kind === 'dfc' }));
             await execute(['chunk', input]);
             const result = JSON.parse(await fs.readFile(path.join(chunkDirectory, 'result.json'), 'utf8'));
@@ -239,6 +240,9 @@ export function createPrintGenerator(options = {}) {
             }
             if (result.foilProfile !== color.foilProfile) {
               throw new Error('The active PDF generator did not confirm the requested foil color profile');
+            }
+            if (result.textProfile !== text.textProfile) {
+              throw new Error('The active PDF generator did not confirm the requested small white text setting');
             }
             images.push(...result.images);
             parts.push(path.join(chunkDirectory, 'sheet.pdf'));
@@ -283,7 +287,7 @@ export function createPrintGenerator(options = {}) {
           if (signal?.aborted) throw signal.reason || new Error('PDF generation canceled');
         }
         return { revision: captured.revision, runtimeVersion: path.basename(captured.directory), recipe, printedIdentification,
-          artifacts, ...(stackDownloads.length ? { stackDownloads } : {}), slots, images, ...guides, ...color };
+          artifacts, ...(stackDownloads.length ? { stackDownloads } : {}), slots, images, ...guides, ...color, ...text };
       } catch (error) {
         // Any published paths belong to this invocation; existing artifacts were checked before generation.
         for (const filename of published) await fs.rm(filename, { force: true });

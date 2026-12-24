@@ -85,6 +85,7 @@ beforeEach(async () => {
       ...(input.dahleAlignmentMarks ? { dahleAlignmentMarks: true } : {}),
       ...(input.dahleCutGuides ? { dahleCutGuides: true } : {}),
       ...(input.foilProfile ? { foilProfile: input.foilProfile } : {}),
+      ...(input.textProfile ? { textProfile: input.textProfile } : {}),
       images: input.cards.map(card => ({ id: card.id, front: image(card.frontPath), ...(card.backPath ? { back: image(card.backPath) } : {}) })),
       artifacts: groups.map(group => {
       const bytes = Buffer.from(`%PDF-1.4\n${input.batchLabel} ${group.id}\n%%EOF`);
@@ -565,6 +566,59 @@ describe('alternate layout from immutable print receipts', () => {
     expect(standardManifest).not.toHaveProperty('foilProfile');
     expect(standardManifest.plan).not.toHaveProperty('foilProfile');
     expect(standardManifest.copies).toEqual(original.manifest.copies);
+    expect(rowFor(original.id)).toEqual(before);
+    expect(eventsFor(original.id)).toEqual(events);
+    expect(fixtures.liveArtwork).not.toHaveBeenCalled();
+    expect(fixtures.lookup).not.toHaveBeenCalled();
+    expect(fixtures.recover).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { deckId: 1, layout: dahle, textProfile: 'light-v1', changed: 'medium-v1', foil: {} },
+    { deckId: null, layout: dahleLetter, textProfile: 'medium-v1', changed: 'light-v1', foil: { foilProfile: 'surge-v1' } },
+  ])('carries, changes and drops $textProfile small text across exact $layout.paperSize regenerations with $foil', async ({ deckId, layout, textProfile, changed, foil }) => {
+    const original = frozenBatch({ deckId });
+    const before = rowFor(original.id), events = eventsFor(original.id);
+    const jobsPath = deckId === null ? '/api/print-lists/jobs' : `/api/decks/${deckId}/print-jobs`;
+    const standard = await review(original, { ...layout, ...foil });
+    expect(standard.plan).not.toHaveProperty('textProfile');
+    const { paperSize, printPreset } = layout;
+    const identity = { type: 'alternate-layout', sourceJobId: original.id, sourceManifestSha256: original.manifestHash,
+      paperSize, printPreset, recipeId: standard.plan.recipeId, registrationMarks: false, ...foil };
+    expect(standard.plan.planHash).toBe(digest(JSON.stringify(identity)));
+    const selected = await review(original, { ...layout, ...foil, textProfile });
+    expect(selected).toMatchObject({ plan: { ...foil, textProfile }, layout: standard.layout });
+    expect(selected.plan.planHash).toBe(digest(JSON.stringify({ ...identity, textProfile })));
+    expect((await post(`${original.api}/preview`, { ...letter, textProfile })).status).toBe(400);
+    expect((await post(`${original.api}/preview`, { ...crowned, textProfile })).status).toBe(400);
+    for (const unknown of ['standard', '', null]) {
+      expect((await post(`${original.api}/preview`, { ...layout, textProfile: unknown })).status).toBe(400);
+    }
+
+    async function regenerate(api, choices) {
+      const reviewed = await review({ api }, { ...layout, ...choices });
+      const input = { ...layout, ...choices, expectedPlanHash: reviewed.plan.planHash, idempotencyKey: randomUUID() };
+      const response = await post(api, input);
+      expect(response.status).toBe(202);
+      const { job } = await response.json();
+      const replay = await post(api, input);
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({ job: { id: job.id, ...choices }, isExisting: true });
+      expect((await post(api, { ...input, textProfile: choices.textProfile ? undefined : textProfile })).status).toBe(409);
+      await queue.processNextPrintJob();
+      const saved = queue.getOwnedPrintJob(1, deckId, job.id), manifest = queue.ownedPrintManifest(1, deckId, job.id);
+      expect(saved).toMatchObject({ state: 'ready', ...choices, queueOnReady: false });
+      expect(manifest).toMatchObject({ ...choices, plan: choices });
+      expect(manifest.copies).toEqual(original.manifest.copies);
+      const rendered = fixtures.render.mock.lastCall[0];
+      for (const value of [reviewed.plan, job, rendered, saved, manifest, manifest.plan]) expect(value.textProfile).toBe(choices.textProfile);
+      for (const value of [reviewed.plan, job, rendered, saved, manifest, manifest.plan]) {
+        expect(Object.hasOwn(value, 'textProfile')).toBe(choices.textProfile !== undefined);
+      }
+      return `${jobsPath}/${job.id}/alternate-layout`;
+    }
+    const carried = await regenerate(await regenerate(original.api, { ...foil, textProfile }), { ...foil, textProfile });
+    await regenerate(await regenerate(carried, { ...foil, textProfile: changed }), foil);
     expect(rowFor(original.id)).toEqual(before);
     expect(eventsFor(original.id)).toEqual(events);
     expect(fixtures.liveArtwork).not.toHaveBeenCalled();

@@ -631,6 +631,14 @@ export async function initDb() {
     BEGIN
       SELECT RAISE(ABORT, 'The PDF generator did not confirm the requested foil color profile');
     END`);
+  // The same guard for the small white text setting; either choice can be used alone.
+  db.run(`CREATE TRIGGER IF NOT EXISTS print_jobs_confirm_text_profile
+    BEFORE UPDATE OF manifest_json ON print_jobs
+    WHEN json_extract(OLD.plan_json, '$.textProfile') IS NOT NULL
+      AND json_extract(NEW.manifest_json, '$.textProfile') IS NOT json_extract(OLD.plan_json, '$.textProfile')
+    BEGIN
+      SELECT RAISE(ABORT, 'The PDF generator did not confirm the requested small white text setting');
+    END`);
   db.run(`CREATE TABLE IF NOT EXISTS print_job_events (
     job_id TEXT NOT NULL, event_id TEXT NOT NULL, request_hash TEXT NOT NULL,
     event_json TEXT NOT NULL, created_at TEXT NOT NULL,

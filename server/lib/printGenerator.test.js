@@ -467,6 +467,67 @@ describe('PDF adapter publication', () => {
     await expect(generator.generate(options)).resolves.toMatchObject({ foilProfile, artifacts: [{ pageCount: 2 }] });
   });
 
+  it.each([
+    ['a4', 'dahle-a4-punch', 'light-v1', 'medium-v1', {}],
+    ['letter', 'dahle-letter-punch', 'medium-v1', 'light-v1', { foilProfile: 'surge-v1', dahleCutGuides: true }],
+  ])('publishes %s PDFs with thicker small text only when the worker confirms the selected setting', async (paperSize, printPreset, textProfile, wrongProfile, extras) => {
+    const directory = await temp();
+    const runtime = { capture: () => ({ directory: '/runtime', revision: 'fixed' }) };
+    const options = { outputDir: directory, paperSize, printPreset, textProfile, ...extras,
+      cards: [{ id: 'paired', frontPath: '/front', backPath: '/back' }] };
+    let returnedProfile;
+    const run = async (_command, args) => {
+      const request = JSON.parse(await fs.readFile(args[2], 'utf8'));
+      if (args[1] === 'chunk') {
+        expect(request).toMatchObject({ paperSize, printPreset, textProfile, ...extras, doubleFaced: true });
+        await fs.writeFile(path.join(request.directory, 'sheet.pdf'), 'fixture');
+        await fs.writeFile(path.join(request.directory, 'result.json'), JSON.stringify({
+          images: [], registrationMarks: false, ...extras, textProfile: returnedProfile,
+        }));
+      } else await fs.copyFile(request.inputs[0], request.output);
+    };
+    const generator = createPrintGenerator({ runtime, run });
+    await expect(generator.generate(options)).rejects.toThrow('did not confirm the requested small white text setting');
+    returnedProfile = wrongProfile;
+    await expect(generator.generate(options)).rejects.toThrow('did not confirm the requested small white text setting');
+    expect(await fs.readdir(directory)).toEqual([]);
+    returnedProfile = textProfile;
+    await expect(generator.generate(options)).resolves.toMatchObject({ textProfile, ...extras, artifacts: [{ pageCount: 2 }] });
+  });
+
+  it('leaves the worker request and result unchanged without a small text setting and rejects unsupported choices', async () => {
+    const runtime = { capture: () => ({ directory: '/runtime', revision: 'fixed' }) };
+    const options = { paperSize: 'a4', printPreset: 'dahle-a4-punch', cards: [{ id: 'single', frontPath: '/front' }] };
+    const requests = [];
+    let unrequested;
+    const run = async (_command, args) => {
+      const request = JSON.parse(await fs.readFile(args[2], 'utf8'));
+      if (args[1] === 'chunk') {
+        requests.push(request);
+        await fs.writeFile(path.join(request.directory, 'sheet.pdf'), 'fixture');
+        await fs.writeFile(path.join(request.directory, 'result.json'), JSON.stringify({
+          images: [], registrationMarks: false, textProfile: request.textProfile ?? unrequested,
+        }));
+      } else await fs.copyFile(request.inputs[0], request.output);
+    };
+    const generator = createPrintGenerator({ runtime, run });
+    const standard = await generator.generate({ ...options, outputDir: await temp() });
+    expect(standard).not.toHaveProperty('textProfile');
+    await generator.generate({ ...options, textProfile: 'light-v1', outputDir: await temp() });
+    expect(requests[0]).not.toHaveProperty('textProfile');
+    expect(Object.keys(requests[1]).filter(key => key !== 'textProfile')).toEqual(Object.keys(requests[0]));
+
+    unrequested = 'light-v1';
+    await expect(generator.generate({ ...options, outputDir: await temp() })).rejects.toThrow('did not confirm the requested small white text setting');
+    for (const textProfile of ['light', 'standard', '', null]) {
+      await expect(generator.generate({ ...options, textProfile, outputDir: await temp() })).rejects.toThrow('supported small white text setting');
+    }
+    for (const paper of [{ paperSize: 'a4', printPreset: 'crowned-a4' }, { paperSize: 'letter', printPreset: undefined }]) {
+      await expect(generator.generate({ ...options, ...paper, textProfile: 'light-v1', outputDir: await temp() })).rejects.toThrow('require a Dahle layout');
+    }
+    expect(requests).toHaveLength(3);
+  });
+
   it('tags every ordinary sheet with its own page number and preserves the exact packet identity', async () => {
     const directory = await temp(), requests = [];
     const runtime = { capture: () => ({ directory: '/runtime', revision: 'fixed' }) };
