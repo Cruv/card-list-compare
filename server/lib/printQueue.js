@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, existsSync, readdirSync, statSync, realpathSync } from 'node:fs';
 import { get, all, run, runTransaction, transaction } from '../db.js';
 import { buildPrintPlan, publicPrintPlan, printError, sha256 } from './printQueuePlan.js';
@@ -9,9 +10,10 @@ import { frozenManifest, inspectFrozenPrintArtwork, prepareFrozenPrintImages, pr
 import { hashPrintPdf, printFileFingerprint } from './printPdfHash.js';
 import { generatePrintPdfs, getPrintGeneratorStatus, PRINT_RECIPES, prunePrintGenerator } from './printGenerator.js';
 import { DEFERRED_BACKS_WORKFLOW, DOUBLE_FACED_FIRST, ACTIVE_PRINT_STATES, PRINT_TERMINAL_STATES, readSteps, readBackRequest, isDeferred, finishedStep, nextPrintStep, settledPrintState, workflowSummary, paperClearanceId, missingCancellationStep } from './printWorkflow.js';
+import { textChoicePrinting } from '../../src/lib/printSelection.js';
 import { queuedPrintNotificationStatement } from './printQueueNotifications.js';
 import { discordPrintCommandRejection } from './discordPrintCommandAuthorization.js';
-import { FOIL_PROFILES, LEGACY_STATION_PAPER, NEW_PRINT_PAPER_SIZES, NEW_PRINT_PRESETS, PRINT_PAPER_RECIPES, PRINT_PRESETS, TEXT_PROFILES, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, newPrintPaperSelection, printJobPaper, printPaperSelection, stationCanPrintPaper, textProfileOptions } from './printPaper.js';
+import { FOIL_PROFILES, LEGACY_STATION_PAPER, NEW_PRINT_PAPER_SIZES, NEW_PRINT_PRESETS, PRINT_PAPER_RECIPES, PRINT_PRESETS, TEXT_PROFILES, cardFaceTextProfiles, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, newPrintPaperSelection, printJobPaper, printPaperSelection, stationCanPrintPaper, textChoiceOptions, textProfileOptions } from './printPaper.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = dirname(process.env.DB_PATH || join(here, '..', 'data', 'cardlistcompare.db'));
@@ -59,7 +61,7 @@ export function printCapabilities(userId) {
   return {
     stationConfigured, canQueue: !!(stationConfigured && user && !user.suspended && (user.is_admin || allowed.includes(userId))),
     recipeId: PRINT_PAPER_RECIPES.letter, paperSizes: NEW_PRINT_PAPER_SIZES,
-    printPresets: NEW_PRINT_PRESETS, foilProfiles: FOIL_PROFILES, textProfiles: TEXT_PROFILES, retentionDays: PRINT_RETENTION_DAYS, maxCopies: 250,
+    printPresets: NEW_PRINT_PRESETS, foilProfiles: FOIL_PROFILES, textProfiles: TEXT_PROFILES, textChoices: true, retentionDays: PRINT_RETENTION_DAYS, maxCopies: 250,
   };
 }
 export function requireStationToken(token) {
@@ -156,6 +158,7 @@ export function formatPrintJob(row, station = false) {
     ...(plan.dahleCutGuides === true ? { dahleCutGuides: true } : {}),
     ...(plan.foilProfile ? { foilProfile: plan.foilProfile } : {}),
     ...(plan.textProfile ? { textProfile: plan.textProfile } : {}),
+    ...(plan.textChoices ? { textChoices: plan.textChoices } : {}),
     printingOverrideCount: (plan.resolvedCards || []).filter(card => card.requestedScryfallId).length,
     source: publicPlan.source, target: publicPlan.target,
     ...(plan.list ? { list: publicPlan.list } : {}),
@@ -220,6 +223,7 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
   const guides = dahleGuideOptions(printPreset, request);
   const color = foilProfileOptions(printPreset, request);
   const text = textProfileOptions(printPreset, request);
+  const choices = textChoiceOptions(printPreset, request);
   if (typeof request.expectedPlanHash !== 'string' || !/^[a-f0-9]{64}$/.test(request.expectedPlanHash)) throw printError('Preview the print plan before creating a job');
   if (request.queueOnReady !== undefined && typeof request.queueOnReady !== 'boolean') throw printError('queueOnReady must be true or false');
   const latestId = request.expectedLatestSnapshotId;
@@ -229,7 +233,7 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
   }
   const requestHash = sha256(json({ deckId, expectedPlanHash: request.expectedPlanHash, queueOnReady: !!request.queueOnReady,
     ...(paperSize === 'letter' ? {} : { paperSize }), ...(printPreset ? { printPreset } : {}),
-    ...(registrationMarks ? {} : { registrationMarks }), ...guides, ...color, ...text }));
+    ...(registrationMarks ? {} : { registrationMarks }), ...guides, ...color, ...text, ...choices }));
   const existing = replayPrintRequest(userId, requestKey, requestHash);
   if (existing) return existing;
   // New plans enforce current layouts. Previously accepted requests replay above.
@@ -251,9 +255,18 @@ export async function createPrintJob(userId, deckId, request, assertQueuePaper =
     assertCanQueue(userId);
     assertQueuePaper(printJobPaper(plan));
   }
-  // Sheet decoration is chosen at generation time. Keep the reviewed card plan hash stable.
+  assertReviewedTextChoices(plan, choices.textChoices);
+  // Sheet decoration and white text are chosen at generation time. Keep the reviewed card plan hash stable.
   if (!registrationMarks) plan.registrationMarks = false;
+  Object.assign(plan, choices);
   return savePrintRequest(userId, deckId, plan, { requestKey, requestHash, queueOnReady: !!request.queueOnReady });
+}
+
+function assertReviewedTextChoices(plan, choices = []) {
+  const printed = new Set(plan.resolvedCards.flatMap(card => card.faces.map(face => textChoicePrinting(card, face))));
+  if (choices.some(choice => !printed.has(choice.scryfallId))) {
+    throw printError('A white text choice belongs to a card that is not in this batch. Review the print list again.', 409);
+  }
 }
 
 function alternateLayoutInput(request, creating = false) {
@@ -278,9 +291,12 @@ function buildAlternateLayout(source, selection) {
   const ordinaryCopies = manifest.copies.length - doubleFacedCopies;
   const { planHash: _oldHash, paperSize: _oldPaper, printPreset: _oldPreset, registrationMarks: _oldMarks,
     dahleAlignmentMarks: _oldAlignmentMarks, dahleCutGuides: _oldCutGuides, foilProfile: _oldFoilProfile,
-    textProfile: _oldTextProfile, sheetPacking: _oldPacking, ...frozenCards } = manifest.plan;
+    textProfile: _oldTextProfile, textChoices, sheetPacking: _oldPacking, ...frozenCards } = manifest.plan;
+  // Like the artwork, choices for individual cards stay with them unless one setting replaces them all.
+  const keepTextChoices = textChoices && isDahlePrintPreset(printPreset) && !printOptions.textProfile;
   const planHash = sha256(json({ type: 'alternate-layout', sourceJobId: source.id, sourceManifestSha256: source.manifest_sha256, ...selection }));
   const plan = { ...frozenCards, paperSize, ...(printPreset ? { printPreset } : {}), ...printOptions,
+    ...(keepTextChoices ? { textChoices } : {}),
     ...(ordinaryCopies && doubleFacedCopies ? { sheetPacking: DOUBLE_FACED_FIRST } : {}),
     totalCopies: manifest.copies.length, ordinaryCopies, doubleFacedCopies, readyToGenerate: true, targetRecipeId: recipeId,
     sourceManifestSha256: source.manifest_sha256,
@@ -434,6 +450,8 @@ export async function processNextPrintJob() {
     const guides = dahleGuideOptions(plan.printPreset, plan);
     const color = foilProfileOptions(plan.printPreset, plan);
     const text = textProfileOptions(plan.printPreset, plan);
+    const choices = textChoiceOptions(plan.printPreset, plan);
+    const textByPrinting = new Map(choices.textChoices?.map(choice => [choice.scryfallId, choice.textProfile]));
     if (row.source_job_id && printJobPaper(plan).recipeId !== plan.targetRecipeId) {
       throw printError('The selected paper recipe changed. Open the source batch and review the layout again.', 409);
     }
@@ -443,6 +461,11 @@ export async function processNextPrintJob() {
         retainedArtworkDir(row.user_id), jobDir(row.id), progress, controller.signal, plan.sourceManifestSha256)
       : await preparePrintImages(plan, jobDir(row.id), progress, controller.signal);
     assertActive();
+    const faceText = (copy, face) => {
+      const textProfile = textByPrinting.get(textChoicePrinting(copy, copy[face]));
+      return textProfile ? { [`${face}TextProfile`]: textProfile } : {};
+    };
+    const cardText = cardFaceTextProfiles(copies.map(copy => ({ id: copy.id, ...faceText(copy, 'front'), ...faceText(copy, 'back') })));
     const maxOutputBytes = MAX_PRINT_JOB_BYTES - totalStorage(jobDir(row.id)) - MANIFEST_RESERVE_BYTES;
     if (maxOutputBytes <= 0) throw printError('Source images exceed the print-job storage limit', 507);
     const generated = await generatePrintPdfs({
@@ -454,6 +477,7 @@ export async function processNextPrintJob() {
       cards: copies.map(copy => ({
         id: copy.id, frontPath: copy.front.path, ...(copy.back ? { backPath: copy.back.path } : {}),
         ...(copy.back?.sourceFace === 'meld_result' ? { backSourceFace: 'meld_result' } : {}),
+        ...faceText(copy, 'front'), ...faceText(copy, 'back'),
         ...(isDahlePrintPreset(plan.printPreset) ? { displayName: copy.displayName, frontSource: copy.front.source,
           ...(copy.back ? { backSource: copy.back.source } : {}) } : {}),
       })),
@@ -471,7 +495,7 @@ export async function processNextPrintJob() {
     if (generated.foilProfile !== color.foilProfile) {
       throw printError('The PDF generator did not confirm the requested foil color profile', 409);
     }
-    if (generated.textProfile !== text.textProfile) {
+    if (generated.textProfile !== text.textProfile || !isDeepStrictEqual(generated.cardTextProfiles ?? {}, cardText)) {
       throw printError('The PDF generator did not confirm the requested small white text setting', 409);
     }
     if (row.source_job_id && generated.recipe?.id !== plan.targetRecipeId) {
@@ -558,7 +582,7 @@ export async function processNextPrintJob() {
     const manifest = {
       version: 1, jobId: row.id, requesterId: row.user_id, createdAt: row.created_at, plan,
       ...(row.source_job_id ? { alternateLayoutOf: alternateLayoutOf(row, plan) } : {}),
-      ...guides, ...color, ...text,
+      ...guides, ...color, ...text, ...choices,
       copies: copies.map(copy => ({ ...copy, front: withoutPath(copy.front), ...(copy.back ? { back: withoutPath(copy.back) } : {}) })),
       generatorRevision: generated.revision, generatorRuntimeVersion: generated.runtimeVersion, recipe: generated.recipe, artifacts, slots: generated.slots,
       ...(stackDownloads.length ? { stackDownloads } : {}),

@@ -33,3 +33,10 @@ export function isBasicLand(card) {
 /** An extra-only art pick stays with the added copies when the source changes. */
 export const extraArtKey = selectionKey => `extra:${selectionKey}`;
 export const extraArtSourceKey = selectionKey => selectionKey?.startsWith('extra:') ? selectionKey.slice(6) : null;
+
+/** The printing whose white text choice covers this face. Null when that artwork is never changed. */
+export function textChoicePrinting(card, face) {
+  if (face?.source !== 'scryfall' || face.sourceFace === 'meld_result') return null;
+  // The back of a paired token is the front of another printing.
+  return (face.sourceFace === 'front' ? face.identifier : card.scryfallId)?.toLowerCase() ?? null;
+}

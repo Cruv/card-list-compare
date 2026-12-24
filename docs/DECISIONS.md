@@ -559,3 +559,19 @@ keep the credential while the private workspace stays gated until successful val
 
 **Where.** `src/components/AppShell.*`, `ConnectionsPage.*`, `ManaSyncSettings.jsx`,
 `src/index.css`, `server/lib/manasyncBridge.js`, `docs/UI_REDESIGN_INVENTORY.md`.
+
+## D13 — White text is thickened per card, and the owner decides
+
+**Decision.** Thickening small white text is a choice for one exact printing, saved with the
+deck. CLC marks cards with thin white text but never thickens one by itself. A setting for
+the whole batch remains as an alternative and is not combined with individual choices.
+**Why.** Few cards need it, and the right amount depends on the printer and paper. On
+2026-12-24 the owner asked for a toggle on each card, a call-out for likely problem cards,
+and a choice that is remembered like saved artwork.
+**How.** Like registration marks, `textChoices` is chosen when the PDF is generated. It is
+part of the request receipt, not the reviewed plan hash, so toggling needs no new review.
+A save names only the cards it changes, so it needs no revision check. **Leave as is** is
+saved as `standard` and stops the call-out for that printing.
+**Cost.** Each new picture is measured in the browser, which takes about 20 ms per card face.
+**Where.** `server/lib/printTextChoices.js`, `server/lib/printPaper.js` (`textChoiceOptions`),
+`src/lib/thinWhiteText.js`, `src/components/PrintCardText.jsx`.

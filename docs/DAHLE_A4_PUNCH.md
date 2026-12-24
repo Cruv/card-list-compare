@@ -21,15 +21,29 @@ color. [Epson color settings](https://files.support.epson.com/docid/cpd5/cpd5987
 
 ## Small white text
 
-Ink can spread into small white text on dark card areas and fill it in. Choose
-**Light boost** or **Medium boost** under **Small white text** in a Dahle print
-review or when regenerating a saved batch. Both thicken small white text on dark
-areas and smooth larger white lettering on Scryfall images, on fronts and backs.
-Medium applies the stronger change. **Standard** leaves the text unchanged. You
-can combine this setting with either foil choice and with the strip guides.
-The page label names the boost.
+Ink can spread into small white text on dark card areas and fill it in. Select
+**Thicken white text** on a card in a Dahle print review, then choose **Light** or
+**Medium**. Both thicken small white text on dark areas and smooth larger white
+lettering on Scryfall images, on fronts and backs. Medium applies the stronger change.
 
-Print one **Standard** sheet and one boosted sheet first, using the same paper and
+The review marks cards whose white rules text is unusually thin with **Thin white text**
+and names them above the list. Choose **Thicken** or **Leave as is**. Most of these are
+borderless cards with light lettering on a see-through dark box. The mark comes from
+measuring the card picture. It does not predict how a particular printer will handle it,
+and any other card can be thickened too.
+
+A tracked deck remembers each choice for that exact printing, including **Leave as is**.
+A different printing starts without a choice. A token with another token on its back has
+one choice for each side. A pasted list keeps its choices for that
+batch only. Regenerating a saved batch keeps the cards chosen in it.
+
+To treat every card the same way, choose **Light boost** or **Medium boost** under
+**Small white text**. That setting replaces the individual choices for the batch and
+does not change what the deck remembers. You can combine either approach with a foil
+choice and with the strip guides. The page label names the boost or counts the
+thickened cards on that sheet.
+
+Print one unchanged sheet and one boosted sheet first, using the same paper and
 printer settings, and compare them after drying. Saved MPC artwork and complete
 meld results are not changed.
 The setting cannot add detail missing from the scan. It looks for lines of light

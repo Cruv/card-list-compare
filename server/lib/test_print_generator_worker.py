@@ -500,6 +500,49 @@ class DahlePunchTests(unittest.TestCase):
                             for old_image, new_image in zip(before.images, after.images):
                                 self.assertEqual(new_image.image.size, tuple(2 * side for side in old_image.image.size))
 
+    def test_individual_cards_are_thickened_on_both_faces_without_touching_the_rest_of_the_sheet(self):
+        path = self.directory / "text.png"
+        self.text_card().save(path)
+        cards = [{"id": str(index), "frontPath": str(path), "backPath": str(path),
+                  "frontSource": "scryfall", "backSource": "scryfall"} for index in range(3)]
+        for paper in (self.paper, self.letter_paper):
+            with self.subTest(paper=paper["paperSize"]):
+                name = paper["paperSize"]
+                plain, light, medium = (self.render(f"{name}-cards-{profile}", cards, paper=paper, double_faced=True, text_profile=profile)
+                                        for profile in (None, "light-v1", "medium-v1"))
+                both = lambda profile: {"frontTextProfile": profile, "backTextProfile": profile}
+                mixed = self.render(f"{name}-cards-mixed", [cards[0], {**cards[1], **both("light-v1")},
+                                                            {**cards[2], **both("medium-v1")}], paper=paper, double_faced=True)
+                result = json.loads((mixed.parent / "result.json").read_text())
+                self.assertEqual(result["cardTextProfiles"], {"1": {"front": "light-v1", "back": "light-v1"},
+                                                              "2": {"front": "medium-v1", "back": "medium-v1"}})
+                self.assertNotIn("cardTextProfiles", json.loads((plain.parent / "result.json").read_text()))
+                pages = {}
+                for key, sheet in (("plain", plain), ("light", light), ("medium", medium), ("mixed", mixed)):
+                    with PdfReader(sheet) as reader:
+                        pages[key] = [({image.data for image in page.images}, page.extract_text()) for page in reader.pages]
+                # The two faces of a paired token can have different settings.
+                paired = self.render(f"{name}-cards-paired", [{**cards[0], "backTextProfile": "medium-v1"}], paper=paper, double_faced=True)
+                with PdfReader(paired) as reader:
+                    faces = [{image.data for image in page.images} for page in reader.pages]
+                self.assertEqual(faces, [pages["plain"][0][0], pages["medium"][1][0]])
+                for face in range(2):
+                    # The sheet holds one image of each kind and every one matches its whole-sheet counterpart.
+                    self.assertEqual(pages["mixed"][face][0], pages["plain"][face][0] | pages["light"][face][0] | pages["medium"][face][0])
+                    self.assertIn("Text boost: 2 cards", pages["mixed"][face][1])
+                    self.assertNotIn("oost", pages["plain"][face][1])
+
+    def test_individual_card_settings_reject_other_layouts_and_a_sheet_setting(self):
+        for request, profile in ((self.paper, "standard"), (self.paper, None), (self.paper, ["light-v1"]), ({"paperSize": "letter"}, "light-v1"),
+                                 ({**self.paper, "textProfile": "light-v1"}, "light-v1")):
+            with self.subTest(request=request, profile=profile):
+                with self.assertRaisesRegex(ValueError, "supported Dahle small text profile for each card"):
+                    chunk({"directory": str(self.directory), "doubleFaced": True, **request,
+                           "cards": [{**self.cards[0], "frontTextProfile": profile}]})
+        with self.assertRaisesRegex(ValueError, "supported Dahle small text profile for each card"):
+            chunk({"directory": str(self.directory), "doubleFaced": False, **self.paper,
+                   "cards": [{"id": "0", "frontPath": self.cards[0]["frontPath"], "backTextProfile": "light-v1"}]})
+
     def test_text_profiles_require_dahle_and_reject_unknown_profiles(self):
         for paper, profile in (({"paperSize": "letter"}, "light-v1"), (self.paper, "light"), (self.paper, None),
                                (self.letter_paper, []), (self.letter_paper, True)):

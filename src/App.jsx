@@ -31,10 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.80.1';
+const APP_VERSION = '2.81.0';
 const WHATS_NEW = [
-  'Small white text in die-cut PDFs no longer redraws bright artwork or frame lines beside a card’s name.',
-  'Comparing saved versions no longer makes the page slide sideways in Safari on a phone.',
+  'Thicken the small white text on just the cards that need it when you review a die-cut print list.',
+  'Cards with unusually thin white text are pointed out for you, and each deck remembers what you choose.',
 ];
 
 function getResetToken() {

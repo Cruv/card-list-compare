@@ -12,6 +12,8 @@ results are linked below rather than repeated as work to do.
 
 ## Small white text — open after the v2.80.1 review
 
+- Cards are marked **Thin white text** from their stroke width alone. Only Kratos, Stoic Father (SLD 2213) has been seen printing badly. Adjust the cut-off in `src/lib/thinWhiteText.js` if a printed comparison shows that it marks too many or too few cards.
+
 None of these is known to be visible at reading distance except where noted. Decide after a paper comparison.
 
 - Smoothing bold lettering makes its thinnest strokes slightly fainter, about 11–18% on the type line of Kratos, Stoic Father (SLD 2213). Keeping them at full strength changes the look of the option, so it needs the owner’s choice.

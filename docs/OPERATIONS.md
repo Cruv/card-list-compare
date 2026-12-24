@@ -189,7 +189,9 @@ When adding a `server/routes/*` endpoint:
   a fresh verified recovery point first and check code/schema compatibility. Migrations may repair
   stored data; older code is not automatically compatible. Never overwrite newer user
   work merely to roll back an image. If a matching DB restore is necessary, stop only the
-  affected service and explicitly account for writes since the backup.
+  affected service and explicitly account for writes since the backup. After going back from
+  v2.81.0 or later, reload open Print tabs. An older server ignores white text choices for
+  individual cards in a new request, so discard a batch that a stale tab could not confirm.
 
 ## §5 — First-run / admin
 

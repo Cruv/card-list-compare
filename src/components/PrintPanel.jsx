@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { previewPrintPlan, savePrintArtToDeck, createPrintJob, getPrintJobs, getPrintJob, getPrintJobActivity, getPrintQueue, queuePrintJob, cancelPrintJob, expirePrintArtifacts, downloadPrintArtifact, stagePrintJobConfirmations,
+import { previewPrintPlan, savePrintArtToDeck, savePrintTextChoices, createPrintJob, getPrintJobs, getPrintJob, getPrintJobActivity, getPrintQueue, queuePrintJob, cancelPrintJob, expirePrintArtifacts, downloadPrintArtifact, stagePrintJobConfirmations,
   getStandalonePrintJobs, getStandalonePrintJob, getStandalonePrintJobActivity, previewStandalonePrintJob, createStandalonePrintJob, queueStandalonePrintJob, cancelStandalonePrintJob, expireStandalonePrintArtifacts } from '../lib/api';
 import DeckInput from './DeckInput';
 import ConfirmModal from './ConfirmModal';
@@ -9,6 +9,7 @@ import PrintArtPicker from './PrintArtPicker';
 import PrintTokenPicker from './PrintTokenPicker';
 import { addPrintTokens, extraCardEdit, printTokenSourceCards, reconcileExtraCardSelections, reviewedTokenSidesMatch } from '../lib/printTokenSelection';
 import { extraArtKey, extraArtSourceKey, printCardKey } from '../lib/printSelection';
+import { printTextChoices, sameTextChoices, textChoicesByCard } from '../lib/printTextChoices';
 import PrintBatchSwaps from './PrintBatchSwaps';
 import PrintFoilProfileSelect, { PrintTextProfileSelect } from './PrintFoilProfileSelect';
 import PrintRegenerationDialog from './PrintRegenerationDialog';
@@ -136,6 +137,11 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
   const [dahleCutGuides, setDahleCutGuides] = useState(() => storedRequest ? storedRequest.dahleCutGuides === true : true);
   const [foilProfile, setFoilProfile] = useState(() => storedRequest?.foilProfile);
   const [textProfile, setTextProfile] = useState(() => storedRequest?.textProfile);
+  // White text choices by exact printing. A tracked deck saves them as they change.
+  const [textByCard, setTextByCard] = useState(() => textChoicesByCard(storedRequest?.textChoices));
+  const [textSaveError, setTextSaveError] = useState('');
+  const unsavedText = useRef({});
+  const textSaving = useRef(Promise.resolve());
   const [deckSideboard, setDeckSideboard] = useState(storedCardRequest?.includeSideboard ?? false);
   const [tokenSideboard, setTokenSideboard] = useState(storedTokenRequest?.includeSideboard ?? false);
   const includeSideboard = tokensOnly ? tokenSideboard : deckSideboard;
@@ -217,6 +223,8 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
   const savedTextProfile = !creationPending && isDahlePrintPreset(preferredPaper) ? textProfile : undefined;
   const textProfileUnavailable = !!savedTextProfile && (!manualPunch || !availableTextProfiles.includes(savedTextProfile));
   const profileUnavailable = foilProfileUnavailable || textProfileUnavailable;
+  const canChooseCardText = manualPunch && !creationPending && !selectedTextProfile && capabilities.textChoices === true && availableTextProfiles.length > 0;
+  const selectedTextChoices = canChooseCardText && isDahlePrintPreset(plan?.printPreset) ? printTextChoices(plan, textByCard, availableTextProfiles) : [];
   const draftPaper = paperOverride ?? ((!dahleCutGuides || foilProfile || textProfile) && isDahlePrintPreset(defaultPaper) ? defaultPaper : null);
   const draftFoilProfile = isDahlePrintPreset(draftPaper) ? foilProfile : undefined;
   const draftTextProfile = isDahlePrintPreset(draftPaper) ? textProfile : undefined;
@@ -236,7 +244,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
     && !newDeckVersionNeedsReview && selectedArtCard?.baseQuantity > 0;
   const reviewedPaper = PRINT_PAPER[printPaperChoice(plan)];
   const pendingProfilesLabel = printProfilesLabel(pendingRequest);
-  const reviewedProfilesLabel = printProfilesLabel(plan);
+  const reviewedProfilesLabel = printProfilesLabel({ ...plan, textChoices: selectedTextChoices });
   const paperUnavailable = canQueueSelectedPaper ? printPaperUnavailable(printPaperRequest(selectedPaper), station) : '';
   const summary = printReviewSummary(plan);
   const doubleFacedFirst = plan?.sheetPacking === 'double-faced-first';
@@ -502,6 +510,27 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
     setPendingArt(previous => previous.filter(item => item !== staged));
   }
 
+  function chooseCardText(keys, textProfile) {
+    if (requestRef.current || busy) return;
+    const changes = Object.fromEntries(keys.map(key => [key, textProfile]));
+    setTextByCard(previous => ({ ...previous, ...changes }));
+    if (standalone) return;
+    Object.assign(unsavedText.current, changes);
+    // One save at a time keeps quick changes in order. A failed one goes along with the next.
+    textSaving.current = textSaving.current.then(async () => {
+      const sent = Object.entries(unsavedText.current).slice(0, 250).map(([scryfallId, textProfile]) => ({ scryfallId, textProfile }));
+      if (!sent.length) return;
+      try {
+        const { textChoices } = await savePrintTextChoices(deckId, sent);
+        for (const { scryfallId, textProfile } of sent) {
+          if (unsavedText.current[scryfallId] === textProfile) delete unsavedText.current[scryfallId];
+        }
+        setTextByCard({ ...textChoicesByCard(textChoices), ...unsavedText.current });
+        setTextSaveError('');
+      } catch { setTextSaveError('Your white text choice could not be saved with this deck. It still applies to this batch.'); }
+    });
+  }
+
   function openTokens() {
     if (busy || requestRef.current) return;
     let source;
@@ -679,6 +708,8 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
         if (result.changed) await onDeckChanged?.();
       }
       const paperOptions = { ...printPaperRequest(selectedPaper, { dahleCutGuides: selectedDahleCutGuides }), foilProfile: selectedFoilProfile, textProfile: selectedTextProfile };
+      // The review returns the deck's saved choices, so finish saving the latest one first.
+      await textSaving.current;
       const data = tokensOnly ? await previewPrintPlan(deckId, { ...tokenPrintOptions(tokenInput), ...paperOptions })
         : standalone ? await previewStandalonePrintJob({
         mode: 'adhoc', listName, cardText, comparison: comparison || undefined, artSource: 'scryfall', includeSideboard, replacePrintings,
@@ -703,6 +734,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       if (data.plan.foilProfile !== selectedFoilProfile) throw new Error('The reviewed foil color did not match your selection. Review the print list again.');
       if (data.plan.textProfile !== selectedTextProfile) throw new Error('The reviewed small white text setting did not match your selection. Review the print list again.');
       setPlan(data.plan);
+      if (!standalone) setTextByCard({ ...textChoicesByCard(data.textChoices), ...unsavedText.current });
       if (!tokensOnly && deckArtConflict) {
         const included = new Set([...data.plan.cards, ...(data.plan.removedCards || []), ...(data.plan.excludedBasicLands || [])]
           .filter(card => card.baseQuantity > 0).map(card => card.selectionKey));
@@ -757,6 +789,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
     setExcludedCards([]);
     setRemovedCards([]);
     setPrintingOverrides([]);
+    if (standalone) setTextByCard({});
     setPendingArt([]);
     setDeckArtConflict(false);
     setReplacePrintings(false);
@@ -788,6 +821,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
           return;
         }
         const settings = { expectedPlanHash: plan.planHash, ...printPaperRequest(printPaperChoice(plan), plan), foilProfile: plan.foilProfile, textProfile: plan.textProfile,
+          ...(selectedTextChoices.length ? { textChoices: selectedTextChoices } : {}),
           registrationMarks: selectedRegistrationMarks, queueOnReady, idempotencyKey: printCreationRequestKey() };
         const request = tokensOnly ? { ...tokenPrintOptions(tokenDraft), ...settings } : standalone ? {
           mode: 'adhoc', listName, cardText, comparison: comparison || undefined, artSource: 'scryfall', includeSideboard, replacePrintings,
@@ -808,7 +842,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       const data = standalone ? await createStandalonePrintJob(submitted) : await createPrintJob(deckId, submitted);
       if (submitted.mode === 'tokens' && data.job.mode !== 'tokens') throw new Error('The server did not confirm a tokens-only batch. Retry the same request to recover it.');
       if (data.job.foilProfile !== submitted.foilProfile) throw new Error('The server did not confirm the saved foil color. Retry the same request to recover the batch.');
-      if (data.job.textProfile !== submitted.textProfile) throw new Error('The server did not confirm the saved small white text setting. Retry the same request to recover the batch.');
+      if (data.job.textProfile !== submitted.textProfile || !sameTextChoices(data.job.textChoices, submitted.textChoices)) throw new Error('The server did not confirm the saved small white text setting. Retry the same request to recover the batch.');
       setJobs(old => mergePrintJobs(old, [data.job], data.job.id));
       if (!recoveringOtherReview.current) {
         clearSubmittedSelection(submitted.mode);
@@ -1068,7 +1102,9 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
         {visibleRemovedCards.length > 0 && <details className="print-list-removed"><summary>Removed cards ({visibleRemovedCards.length})</summary><ul>{visibleRemovedCards.map(card => <li key={card.key}><span>{card.quantity}× {card.name}</span><button type="button" className="btn btn-secondary btn-sm" disabled={busy || creationPending} onClick={() => restoreCard(card.key)}>Include again</button></li>)}</ul></details>}
       </div></details>}
       {!!plan.excludedBasicLands?.length && <details className="print-skipped-basics"><summary>{copyCounts.basicCopies} basic-land copies skipped</summary><ul>{plan.excludedBasicLands.map((card, index) => <li key={`${card.selectionKey}:${index}`}>{card.quantity}× {card.displayName}</li>)}</ul><p className="print-panel-meta">To include these copies, open Edit selection → Selection options and clear Exclude basic lands.</p></details>}
-      {plan.totalCopies > 0 && <PrintListReview key={plan.planHash} plan={plan} onRemove={removeCard} excludedCards={tokensOnly ? tokenDraft.excludedCards : excludedCards} disabled={busy || creationPending || newDeckVersionNeedsReview} shoppingDisabled={needsReview} printingOverrides={tokensOnly ? tokenDraft.printingOverrides : printingOverrides} pendingArt={stagedArt} onPickArt={tokensOnly ? undefined : setSelectedArtCard} onResetArt={tokensOnly ? undefined : resetArt} />}
+      {plan.totalCopies > 0 && <PrintListReview key={plan.planHash} plan={plan} onRemove={removeCard} excludedCards={tokensOnly ? tokenDraft.excludedCards : excludedCards} disabled={busy || creationPending || newDeckVersionNeedsReview} shoppingDisabled={needsReview} printingOverrides={tokensOnly ? tokenDraft.printingOverrides : printingOverrides} pendingArt={stagedArt} onPickArt={tokensOnly ? undefined : setSelectedArtCard} onResetArt={tokensOnly ? undefined : resetArt}
+        cardText={canChooseCardText && plan.resolvedCards ? { byCard: textByCard, available: availableTextProfiles, onChange: chooseCardText } : undefined} />}
+      {textSaveError && <p className="print-panel-error" role="alert">{textSaveError}</p>}
       {plan.missingArtwork?.length > 0 && <div className="print-panel-error" role="alert">Choose artwork for:{'\n'}{plan.missingArtwork.map(card => `${card.quantity}× ${card.displayName} (${card.face})`).join('\n')}</div>}
       {plan.totalCopies === 0 && <p>{tokensOnly ? 'No tokens remain. Change tokens or restore a removed printing.' : 'No copies remain. Restore removed cards, add extras or change the selection options.'}</p>}
       {summary?.doubleFaced > 0 && (manualPunch
@@ -1095,12 +1131,13 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
             onChange={value => change(setFoilProfile, value, true)} />}
         {manualPunch && (availableTextProfiles.length > 0 || selectedTextProfile) &&
           <PrintTextProfileSelect available={availableTextProfiles} value={selectedTextProfile} disabled={busy || creationPending}
+            standardLabel={capabilities.textChoices === true ? 'Chosen cards only' : undefined}
             onChange={value => change(setTextProfile, value, true)} />}
         {manualPunch
           ? <label className="print-panel-check"><input type="checkbox" checked={selectedDahleCutGuides} disabled={busy || creationPending} onChange={event => change(setDahleCutGuides, event.target.checked, true)} />Include strip cut lines and R3 corner guides</label>
           : <label className="print-panel-check"><input type="checkbox" checked={selectedRegistrationMarks} disabled={busy || creationPending} onChange={event => setRegistrationMarks(event.target.checked)} />Include Cameo registration marks</label>}
       </div>
-      {punchLayout && !creationPending && <p className="print-panel-meta">63 × 88 mm finished cards · {punchLayout.bleedMm} mm bleed per edge · {punchLayout.stripSize} row strips. Print the PDFs at 100% and proof one sheet with your punch.{selectedFoilProfile && ' Check the adjusted front colors on that sheet.'}{selectedTextProfile && ' Check the small white text on that sheet. Saved MPC artwork is not changed.'} <a href="#guide/dahle-punch">Dahle cutting guide</a></p>}
+      {punchLayout && !creationPending && <p className="print-panel-meta">63 × 88 mm finished cards · {punchLayout.bleedMm} mm bleed per edge · {punchLayout.stripSize} row strips. Print the PDFs at 100% and proof one sheet with your punch.{selectedFoilProfile && ' Check the adjusted front colors on that sheet.'}{(selectedTextProfile || selectedTextChoices.length > 0) && ' Check the small white text on that sheet. Saved MPC artwork is not changed.'} <a href="#guide/dahle-punch">Dahle cutting guide</a></p>}
       {selectedPaper === CROWNED_A4_PORTRAIT_SIX_PRESET && <p className="print-panel-meta">Prints six cards in the top two rows, leaving the bottom row free of cards.{selectedRegistrationMarks && <> Get the matching Silhouette Studio cut paths in the <a href="#guide/printing">printing guide</a>.</>}</p>}
       {isCrownedPrintPreset(selectedPaper) && <p className="print-panel-meta">Feed Crowned 313 gsm stock through the Epson Rear Paper Feeder at 100% with Thick Paper and Envelopes enabled. Let the finished sheets cure overnight before cutting or sleeving.</p>}
       {paperUnavailable && <p className="print-panel-meta">{paperUnavailable} You can still generate PDFs.</p>}

@@ -147,9 +147,10 @@ in a Dahle review. The choice adjusts front artwork and is printed on the batch
 label. Each PDF uses the selected paper geometry. Compare a test sheet with
 the Standard artwork on the same stock. [Foil stock proof](DAHLE_A4_PUNCH.md#foil-stock)
 
-If small white text fills in on dark card areas, choose **Light boost** or **Medium boost**
-under **Small white text** in a Dahle review. It thickens that text on Scryfall images
-and leaves saved MPC artwork and complete meld results unchanged. Compare a test sheet with
+If small white text fills in on dark card areas, select **Thicken white text** on that card
+in a Dahle review, or choose a boost for every card under **Small white text**. It thickens
+that text on Scryfall images and leaves saved MPC artwork and complete meld results unchanged.
+The review marks cards with unusually thin white text. Compare a test sheet with
 **Standard** on the same paper and printer settings first. [Small white text](DAHLE_A4_PUNCH.md#small-white-text)
 
 With companion 2.56.0+, entering the print queue also posts **Print job queued** to the

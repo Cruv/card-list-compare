@@ -1,6 +1,7 @@
 import { parse } from './parser';
 import { dahleGuideFields, isDahlePrintPreset, isFoilProfile, isPrintPaperSize, isTextProfile, matchesPrintPreset, printPaperChoice, PRINT_PAPER, validDahleGuideOptions } from './printPaper';
 import { extraArtKey, extraArtSourceKey, printCardKey } from './printSelection';
+import { validTextChoices } from './printTextChoices';
 
 export function batchDetailRefresh(jobs, activity, focusedId) {
   const summaries = new Map([...activity.jobs, ...activity.watchedJobs].map(row => [row.id, row]));
@@ -205,6 +206,7 @@ function validSelectionOptions(value) {
     && validDahleGuideOptions(value)
     && (value.foilProfile === undefined || (isFoilProfile(value.foilProfile) && isDahlePrintPreset(value.printPreset) && value.queueOnReady !== true))
     && (value.textProfile === undefined || (isTextProfile(value.textProfile) && isDahlePrintPreset(value.printPreset) && value.queueOnReady !== true))
+    && validTextChoices(value)
     && (value.excludeBasicLands === undefined || typeof value.excludeBasicLands === 'boolean')
     && (value.additionalCardText === undefined || (typeof value.additionalCardText === 'string' && value.additionalCardText.length <= 100000))
     && (value.excludedCards === undefined || (Array.isArray(value.excludedCards) && value.excludedCards.length <= 1000

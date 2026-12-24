@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { supportsStackDownloads } from '../lib/printPaper.js';
+import { cardFaceTextProfiles, supportsStackDownloads } from '../lib/printPaper.js';
 import { fixtureStackDownloads } from '../../tests/fixtures/printStackDownloads.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -624,6 +624,33 @@ describe('alternate layout from immutable print receipts', () => {
     expect(fixtures.liveArtwork).not.toHaveBeenCalled();
     expect(fixtures.lookup).not.toHaveBeenCalled();
     expect(fixtures.recover).not.toHaveBeenCalled();
+  });
+
+  it('keeps the thickened cards when a die-cut batch is regenerated, unless one setting or another layout replaces them', async () => {
+    const original = frozenBatch();
+    const scryfallId = randomUUID(), textChoices = [{ scryfallId, textProfile: 'medium-v1' }];
+    const manifest = structuredClone(original.manifest);
+    manifest.plan.textChoices = manifest.textChoices = textChoices;
+    for (const copy of manifest.copies.slice(0, 8)) copy.scryfallId = scryfallId;
+    const json = JSON.stringify(manifest);
+    db.run('UPDATE print_jobs SET manifest_json = ?, manifest_sha256 = ? WHERE id = ?', [json, digest(json), original.id]);
+    writeFileSync(join(original.jobPath, 'manifest.json'), json);
+    const render = fixtures.render.getMockImplementation();
+    fixtures.render.mockImplementation(async input => {
+      const confirmed = cardFaceTextProfiles(input.cards);
+      return { ...await render(input), ...(Object.keys(confirmed).length ? { cardTextProfiles: confirmed } : {}) };
+    });
+    for (const [layout, thickened] of [[dahle, 8], [dahleLetter, 8], [{ ...dahle, textProfile: 'light-v1' }, 0], [crowned, 0]]) {
+      const reviewed = await review(original, layout);
+      const response = await post(original.api, { ...layout, expectedPlanHash: reviewed.plan.planHash, idempotencyKey: randomUUID() });
+      expect(response.status).toBe(202);
+      const { job } = await response.json();
+      await queue.processNextPrintJob();
+      const saved = queue.getOwnedPrintJob(1, 1, job.id), regenerated = queue.ownedPrintManifest(1, 1, job.id);
+      expect(saved.state, saved.error).toBe('ready');
+      expect(fixtures.render.mock.lastCall[0].cards.filter(card => card.frontTextProfile === 'medium-v1')).toHaveLength(thickened);
+      for (const value of [reviewed.plan, job, saved, regenerated, regenerated.plan]) expect(value.textChoices).toEqual(thickened ? textChoices : undefined);
+    }
   });
 
   it('fails the alternate batch if the generator reads different valid artwork bytes after staging', async () => {

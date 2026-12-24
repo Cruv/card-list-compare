@@ -61,6 +61,13 @@
 .print-review-identity p { margin-bottom: 6px; }
 .print-card-badges { display: flex; flex-wrap: wrap; gap: 5px; }
 .print-card-badges .print-panel-status { font-size: 12px; }
+.print-thin-text-badge { color: var(--text-primary); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-color)); }
+.print-thin-text { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: var(--space-md) 0; padding: 10px 14px; border: 1px solid var(--border-color); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--bg-primary); font-size: var(--fs-sm); }
+.print-thin-text p { flex: 1 1 260px; margin: 0; overflow-wrap: anywhere; }
+.print-card-text { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 28px; margin-left: 4px; color: var(--text-secondary); font-size: var(--fs-sm); }
+.print-card-text label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.print-card-text input { width: 15px; height: 15px; flex-shrink: 0; accent-color: var(--accent); }
+.print-card-text select { padding: 3px 6px; font-size: var(--fs-sm); }
 .print-review-dfc { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: var(--accent-soft); }
 .print-review-faces { display: flex; align-items: flex-start; gap: 6px; }
 .print-review-face { width: 78px; min-width: 0; margin: 0; }

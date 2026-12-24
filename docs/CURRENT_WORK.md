@@ -1,5 +1,12 @@
 # Current work checkpoint
 
+## White text on individual cards
+
+- v2.81.0 starts at `15f1874`. Each card in a Dahle review can have its white text thickened on its own. The choice belongs to the exact printing and is saved in `tracked_decks.print_text_choices`. **Small white text** still offers one setting for every card.
+- The browser measures the stroke width of white rules text in Scryfall’s card pictures and marks thin ones. Of 1,726 cards that were not used to choose the cut-off, it marked 26: 20 of 698 borderless cards and 6 of 36 from Secret Lair, and none of 467 regular frames, 350 showcase frames or 175 tokens.
+- Toggling a card does not need another review. A batch without chosen cards keeps its request, plan and PDFs. The generator must confirm the setting of each chosen card, and a database trigger stops v2.80.1 from publishing such a batch without it.
+- December 24 checks were digital, in Chrome with a disposable copy of the app and live Scryfall pictures. No sheet was printed. The comparison sheet for Standard, Light and Medium has not been reported back yet.
+
 ## Small white text on Dahle die-cut PDFs
 
 - v2.80.0 starts at `97bd065` and adds **Small white text** (Standard, Light boost, Medium boost) for Dahle A4 and Letter. v2.80.1 starts at `26c49b3` and corrects what a review of that option and of the v2.79.1 version dates found.

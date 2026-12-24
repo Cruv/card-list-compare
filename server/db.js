@@ -639,6 +639,14 @@ export async function initDb() {
     BEGIN
       SELECT RAISE(ABORT, 'The PDF generator did not confirm the requested small white text setting');
     END`);
+  // Choices for individual cards need the same confirmation.
+  db.run(`CREATE TRIGGER IF NOT EXISTS print_jobs_confirm_text_choices
+    BEFORE UPDATE OF manifest_json ON print_jobs
+    WHEN json_extract(OLD.plan_json, '$.textChoices') IS NOT NULL
+      AND json_extract(NEW.manifest_json, '$.textChoices') IS NOT json_extract(OLD.plan_json, '$.textChoices')
+    BEGIN
+      SELECT RAISE(ABORT, 'The PDF generator did not confirm the requested small white text setting');
+    END`);
   db.run(`CREATE TABLE IF NOT EXISTS print_job_events (
     job_id TEXT NOT NULL, event_id TEXT NOT NULL, request_hash TEXT NOT NULL,
     event_json TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -683,6 +691,10 @@ export async function initDb() {
   // the same bytes. Preserve legacy choices and start their revision at zero.
   if (!all('PRAGMA table_info(tracked_decks)').some(column => column.name === 'mpc_art_revision')) {
     db.run('ALTER TABLE tracked_decks ADD COLUMN mpc_art_revision INTEGER NOT NULL DEFAULT 0');
+  }
+  // White text choices for individual printings (JSON list).
+  if (!all('PRAGMA table_info(tracked_decks)').some(column => column.name === 'print_text_choices')) {
+    db.run('ALTER TABLE tracked_decks ADD COLUMN print_text_choices TEXT');
   }
 
   // One-shot cleanup: email/reset tokens are stored as SHA-256 hashes now, so any

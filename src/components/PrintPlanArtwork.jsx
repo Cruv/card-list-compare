@@ -1,5 +1,7 @@
 import { reviewedArtChoice } from '../lib/printReview';
+import { textChoicePrintings } from '../lib/printTextChoices';
 import { useState } from 'react';
+import { PrintCardTextToggle } from './PrintCardText';
 
 function ArtworkFace({ cardName, face }) {
   const [failed, setFailed] = useState(false);
@@ -18,7 +20,7 @@ function ArtworkFace({ cardName, face }) {
   </figure>;
 }
 
-export default function PrintPlanArtwork({ plan, onRemove, excludedCards = [], disabled = false, visibleIndexes, ownershipRows, onPickArt, onResetArt, printingOverrides = [], pendingArt = [] }) {
+export default function PrintPlanArtwork({ plan, onRemove, excludedCards = [], disabled = false, visibleIndexes, ownershipRows, onPickArt, onResetArt, printingOverrides = [], pendingArt = [], cardText, thinText }) {
   const rows = Array.isArray(plan.resolvedCards) && plan.resolvedCards.length === plan.cards.length
     ? plan.resolvedCards : plan.cards.map(card => ({ ...card, isDFC: null, errors: ['Review the print list again to resolve its artwork.'], faces: [] }));
   return <section className="print-review" aria-label="Artwork and double-sided print review">
@@ -28,12 +30,14 @@ export default function PrintPlanArtwork({ plan, onRemove, excludedCards = [], d
       const overridden = reviewedArtChoice(printingOverrides, card);
       const splitCopies = overridden?.tokenBacks || overridden?.frontOnlyQuantity;
       const staged = reviewedArtChoice(pendingArt, card);
+      const printings = cardText ? textChoicePrintings(card) : [];
       return <li className={`print-review-card${excluded ? ' print-review-card--removed' : ''}`} key={`${index}:${card.selectionKey || card.displayName}`}>
         <div className="print-review-faces">{(card.faces || []).map(face => <ArtworkFace key={`${face.face}:${face.identifier || face.status}`} cardName={card.displayName} face={face} />)}</div>
         <div className="print-review-identity"><h4>{card.displayName}</h4>
           <p className="print-panel-meta">{card.setCode ? `${card.setCode.toUpperCase()} ${card.collectorNumber || ''}` : 'Printing unresolved'} · {(card.artSource || plan.artSource) === 'saved-mpc' ? 'Saved MPC art' : 'Scryfall art'}{overridden ? ' · Custom selection' : ''}</p>
           {staged && <p className="print-panel-meta">Staged {staged.printingLabel} · {staged.saveToDeck ? 'Deck and batch' : 'Batch only'}</p>}
-          <div className="print-card-badges"><span className={`print-panel-status${card.isDFC ? ' print-review-dfc' : ''}`}>{card.isDFC === true ? 'Double-sided' : card.isDFC === false ? 'Single-sided' : 'Faces unresolved'}</span>{plan.mode !== 'tokens' && <span className="print-panel-status">{!ownership ? 'Ownership unknown' : !ownership.hasOriginal ? 'Not owned' : ownership.incomingOnly ? 'Incoming original' : 'Owned original'}</span>}</div>
+          <div className="print-card-badges"><span className={`print-panel-status${card.isDFC ? ' print-review-dfc' : ''}`}>{card.isDFC === true ? 'Double-sided' : card.isDFC === false ? 'Single-sided' : 'Faces unresolved'}</span>{plan.mode !== 'tokens' && <span className="print-panel-status">{!ownership ? 'Ownership unknown' : !ownership.hasOriginal ? 'Not owned' : ownership.incomingOnly ? 'Incoming original' : 'Owned original'}</span>}{printings.some(({ key }) => thinText?.has(key)) && <span className="print-panel-status print-thin-text-badge">Thin white text</span>}
+            {printings.map(printing => <PrintCardTextToggle key={printing.key} printing={printing} paired={printings.length > 1} cardText={cardText} disabled={disabled || excluded} />)}</div>
           {card.additionalQuantity > 0 && <p className="print-panel-meta">{card.additionalQuantity} extra {card.additionalQuantity === 1 ? 'copy' : 'copies'} · edit in Add extra cards</p>}
           {!!card.errors?.length && <p className="print-panel-error" role="alert">{card.errors.join('\n')}</p>}
         </div>

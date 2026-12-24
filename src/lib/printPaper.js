@@ -29,7 +29,9 @@ export const availablePrintTextProfiles = capabilities => Object.keys(PRINT_TEXT
   .filter(profile => Array.isArray(capabilities?.textProfiles) && capabilities.textProfiles.includes(profile));
 
 export const printProfilesLabel = batch => [foilProfileLabel(batch?.foilProfile),
-  isTextProfile(batch?.textProfile) && `Small white text: ${textProfileLabel(batch.textProfile)}`].filter(Boolean).join(' · ');
+  isTextProfile(batch?.textProfile) && `Small white text: ${textProfileLabel(batch.textProfile)}`,
+  batch?.textChoices?.length > 0 && `White text thickened on ${batch.textChoices.length} ${batch.textChoices.length === 1 ? 'card' : 'cards'}`]
+  .filter(Boolean).join(' · ');
 
 const { bleed, page, letterPage, rows, trim } = dahleA4PunchGeometry;
 const dahleStripWidth = trim[1] + 2 * bleed;

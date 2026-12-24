@@ -3,10 +3,11 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { PrintGeneratorRuntime, runPrintCommand } from './printGeneratorRuntime.js';
 import { createPrintProofs } from './printProof.js';
 import { DOUBLE_FACED_FIRST } from './printWorkflow.js';
-import { PRINT_PRESETS as PAPER_PRESETS, CROWNED_LANDSCAPE_PRESET, CROWNED_PORTRAIT_SIX_PRESET, DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, textProfileOptions } from './printPaper.js';
+import { PRINT_PRESETS as PAPER_PRESETS, CROWNED_LANDSCAPE_PRESET, CROWNED_PORTRAIT_SIX_PRESET, DAHLE_A4_PRESET, DAHLE_LETTER_PRESET, cardFaceTextProfiles, dahleGuideOptions, foilProfileOptions, isDahlePrintPreset, supportsStackDownloads, textProfileOptions } from './printPaper.js';
 import crownedPortraitGeometry from './crownedPortraitGeometry.json' with { type: 'json' };
 import dahleA4PunchGeometry from './dahleA4PunchGeometry.json' with { type: 'json' };
 
@@ -162,6 +163,11 @@ export function createPrintGenerator(options = {}) {
       const text = textProfileOptions(printPreset, { textProfile });
       const paper = { paperSize, ...(printPreset ? { printPreset } : {}) };
       const plan = planPrintSheets(cards, recipe, sheetPacking);
+      const cardTextProfiles = cardFaceTextProfiles(cards);
+      for (const faceProfile of Object.values(cardTextProfiles).flatMap(Object.values)) {
+        textProfileOptions(printPreset, { textProfile: faceProfile });
+        if (textProfile !== undefined) throw new Error('Choose small white text for every card or for individual cards');
+      }
       const packets = plan.filter(group => group.kind === 'dfc');
       const stackIds = supportsStackDownloads(paperSize, printPreset) && packets.length ? ['stack-fronts', 'stack-backs'] : [];
       const identification = printPageIdentification({ requesterName, batchName });
@@ -242,7 +248,7 @@ export function createPrintGenerator(options = {}) {
             if (result.foilProfile !== color.foilProfile) {
               throw new Error('The active PDF generator did not confirm the requested foil color profile');
             }
-            if (result.textProfile !== text.textProfile) {
+            if (result.textProfile !== text.textProfile || !isDeepStrictEqual(result.cardTextProfiles ?? {}, cardFaceTextProfiles(chunk))) {
               throw new Error('The active PDF generator did not confirm the requested small white text setting');
             }
             images.push(...result.images);
@@ -290,7 +296,8 @@ export function createPrintGenerator(options = {}) {
           if (signal?.aborted) throw signal.reason || new Error('PDF generation canceled');
         }
         return { revision: captured.revision, runtimeVersion: path.basename(captured.directory), recipe, printedIdentification,
-          artifacts, ...(stackDownloads.length ? { stackDownloads } : {}), slots, images, ...guides, ...color, ...text };
+          artifacts, ...(stackDownloads.length ? { stackDownloads } : {}), slots, images, ...guides, ...color, ...text,
+          ...(Object.keys(cardTextProfiles).length ? { cardTextProfiles } : {}) };
       } catch (error) {
         // Any published paths belong to this invocation; existing artifacts were checked before generation.
         for (const filename of published) await fs.rm(filename, { force: true });

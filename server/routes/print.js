@@ -14,6 +14,7 @@ import { getPrintGeneratorStatus } from '../lib/printGenerator.js';
 import { listPrintBatches, listPrintJobActivity } from '../lib/printBatchHistory.js';
 import { assertQueuePaper, printStationPaperReadiness, supportsDeferredBacks } from '../lib/printStationManagement.js';
 import { savePrintArtToDeck } from '../lib/printDeckArt.js';
+import { savedPrintTextChoices, savePrintTextChoices } from '../lib/printTextChoices.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -155,11 +156,14 @@ function sendActivity(req, res, deck) {
 printBatchesRouter.get('/', route((req, res) => res.json(listPrintBatches(req.user.userId, req.query, { deferredBacks: supportsDeferredBacks() }))));
 router.post('/:deckId/print-plan', route(async (req, res) => {
   const plan = await buildPrintPlan(req.user.userId, deckId(req), req.body || {});
-  res.json({ plan: publicPrintPlan(plan), capabilities: printCapabilities(req.user.userId), generator: getPrintGeneratorStatus() });
+  res.json({ plan: publicPrintPlan(plan), textChoices: savedPrintTextChoices(req.user.userId, deckId(req)), capabilities: printCapabilities(req.user.userId), generator: getPrintGeneratorStatus() });
 }));
 router.post('/:deckId/print-art', route(async (req, res) => {
   const result = await savePrintArtToDeck(req.user.userId, deckId(req), req.body || {});
   res.status(result.changed ? 201 : 200).json(result);
+}));
+router.put('/:deckId/print-text', route((req, res) => {
+  res.json({ textChoices: savePrintTextChoices(req.user.userId, deckId(req), req.body || {}) });
 }));
 router.get('/:deckId/print-jobs', route((req, res) => {
   res.json({ jobs: listPrintJobs(req.user.userId, deckId(req)), capabilities: printCapabilities(req.user.userId), generator: getPrintGeneratorStatus() });

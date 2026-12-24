@@ -166,6 +166,7 @@ export default function PrintRegenerationDialog({ job, deckId, availablePaper, a
           : selectedFoilProfile && <p className="print-panel-meta">Check the adjusted front colors on a single proof sheet.</p>}
         {dahle && (availableTextProfiles.length > 0 || selectedTextProfile) &&
           <PrintTextProfileSelect available={availableTextProfiles} value={selectedTextProfile} disabled={!!pending}
+            standardLabel={job.textChoices?.length ? 'Cards chosen in this batch' : undefined}
             onChange={value => { setTextProfile(value); setError(''); }} />}
         {textProfileUnavailable
           ? <p role="status">{textProfileLabel(selectedTextProfile)} is unavailable for this layout. Select Standard to continue.</p>

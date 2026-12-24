@@ -90,6 +90,7 @@ export function listPrintBatches(userId, query = {}, { deferredBacks = false } =
         ...(plan.printPreset ? { printPreset: plan.printPreset } : {}),
         ...(plan.foilProfile ? { foilProfile: plan.foilProfile } : {}),
         ...(plan.textProfile ? { textProfile: plan.textProfile } : {}),
+        ...(plan.textChoices ? { textChoices: plan.textChoices } : {}),
         ...(plan.sheetPacking === DOUBLE_FACED_FIRST ? { requiresMixedPrintSheets: true } : {}),
         queueOnReady: !!row.queue_requested, sourceKind: row.tracked_deck_id === null ? 'list' : 'deck',
         canOpen, canInspect: canControl && !!(row.station_id || row.queued_at || row.queue_requested),

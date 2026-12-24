@@ -77,6 +77,35 @@ export function textProfileOptions(printPreset, { textProfile } = {}) {
   return { textProfile };
 }
 
+const PRINTING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Read white text choices for individual cards, each tied to one exact printing. */
+export function cardTextChoices(choices, values = TEXT_PROFILES, limit = 250) {
+  if (!Array.isArray(choices) || choices.length > limit) throw printError(`Choose the white text setting for at most ${limit} cards`);
+  const read = choices.map(choice => ({ scryfallId: String(choice?.scryfallId).toLowerCase(), textProfile: choice?.textProfile }));
+  if (read.some(choice => !PRINTING_ID.test(choice.scryfallId) || !values.includes(choice.textProfile))) {
+    throw printError('Each white text choice needs an exact printing and a supported setting');
+  }
+  if (new Set(read.map(choice => choice.scryfallId)).size !== read.length) throw printError('Choose one white text setting for each card');
+  return read;
+}
+
+/** The settings of individual card faces, by card ID. */
+export function cardFaceTextProfiles(cards) {
+  return Object.fromEntries(cards.flatMap(({ id, frontTextProfile: front, backTextProfile: back }) => front === undefined && back === undefined ? []
+    : [[id, { ...(front === undefined ? {} : { front }), ...(back === undefined ? {} : { back }) }]]));
+}
+
+/** One setting for every card and choices for individual cards are alternatives. */
+export function textChoiceOptions(printPreset, { textChoices, textProfile } = {}) {
+  if (textChoices === undefined) return {};
+  const choices = cardTextChoices(textChoices).sort((a, b) => a.scryfallId < b.scryfallId ? -1 : 1);
+  if (!choices.length) return {};
+  if (!isDahlePrintPreset(printPreset)) throw printError('Small white text settings require a Dahle layout');
+  if (textProfile !== undefined) throw printError('Choose small white text for every card or for individual cards');
+  return { textChoices: choices };
+}
+
 export function printJobPaper(plan, manifest) {
   const selection = printPaperSelection(plan.paperSize, plan.printPreset);
   if (selection.printPreset === CROWNED_LANDSCAPE_PRESET && manifest?.recipe?.id === CROWNED_LANDSCAPE_V1_RECIPE) {

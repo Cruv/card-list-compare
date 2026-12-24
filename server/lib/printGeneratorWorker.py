@@ -206,7 +206,7 @@ def append_page_commands(page, writer, commands):
 
 
 def identify_pages(filename, identification, labels, recipe="letter", *, refeed_front=False, proof_scale=False,
-                   cut_guides=False, foil_profile=None, text_profile=None):
+                   cut_guides=False, foil_profile=None, text_profile=None, text_cards=0):
     """Add vector identification in the sheet's printable margins."""
     values = [identification.get("requesterName"), identification.get("batchName")]
     if identification.get("version") != 1 or any(not isinstance(value, str) or not value
@@ -231,6 +231,8 @@ def identify_pages(filename, identification, labels, recipe="letter", *, refeed_
         generation_details += f" | {FOIL_PROFILES[foil_profile][0]}"
     if text_profile is not None:
         generation_details += f" | {TEXT_PROFILES[text_profile][0]}"
+    elif text_cards:
+        generation_details += f" | Text boost: {text_cards} {'card' if text_cards == 1 else 'cards'}"
     temporary = filename.with_suffix(".identified.pdf")
     with open(filename, "rb") as source:
         reader = PdfReader(source, strict=True)
@@ -956,7 +958,7 @@ def generate_dahle_sheet(cards, output, recipe, double_faced, alignment_marks=Fa
             try:
                 artwork, metadata[slot][face], (image_width, image_height) = dahle_face(
                     path, card.get(f"{face}Source"), bleed, foil_profile=face_profile,
-                    text_profile=text_profile,
+                    text_profile=card.get(f"{face}TextProfile", text_profile),
                     meld_result=face == "back" and card.get("backSourceFace") == "meld_result")
             except ValueError as error:
                 raise ValueError(f"Dahle artwork for {card.get('displayName') or card['id']} ({face}): {error}") from None
@@ -1111,6 +1113,16 @@ def chunk(request):
     cards = request["cards"]
     if not 1 <= len(cards) <= len(usable_slots(recipe)):
         raise ValueError("Each generator invocation must contain one sheet at most")
+    card_text_profiles = {}
+    for card in cards:
+        for face in ("front", "back"):
+            if f"{face}TextProfile" not in card:
+                continue
+            profile = card[f"{face}TextProfile"]
+            if (not dahle or text_profile is not None or not card.get(f"{face}Path")
+                    or not isinstance(profile, str) or profile not in TEXT_PROFILES):
+                raise ValueError("Choose a supported Dahle small text profile for each card")
+            card_text_profiles.setdefault(card["id"], {})[face] = profile
     sides = [bool(card.get("backPath")) for card in cards]
     double_faced = request["doubleFaced"]
     mixed = request.get("sheetPacking") == "double-faced-first"
@@ -1124,7 +1136,8 @@ def chunk(request):
         metadata = generate_upstream_sheet(request, recipe, output, registration_marks)
     identify_pages(output, request["printedIdentification"], request["pageLabels"], recipe,
                    refeed_front=double_faced and not dahle, proof_scale=request.get("proofScale", False),
-                   cut_guides=cut_guides, foil_profile=foil_profile, text_profile=text_profile)
+                   cut_guides=cut_guides, foil_profile=foil_profile, text_profile=text_profile,
+                   text_cards=len(card_text_profiles))
     validate_pdf(output, 2 if double_faced else 1, recipe)
     result = {"images": metadata, "registrationMarks": registration_marks}
     if alignment_marks:
@@ -1135,6 +1148,8 @@ def chunk(request):
         result["foilProfile"] = foil_profile
     if text_profile is not None:
         result["textProfile"] = text_profile
+    if card_text_profiles:
+        result["cardTextProfiles"] = card_text_profiles
     (directory / "result.json").write_text(json.dumps(result))
 
 

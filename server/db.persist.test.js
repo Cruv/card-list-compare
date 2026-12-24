@@ -45,6 +45,22 @@ it('adds account session versions to an older database and keeps revocations aft
   expect(db.get('SELECT session_version FROM users').session_version).toBe(2);
 });
 
+it('adds white text choices to an older database and keeps them after restart', async () => {
+  let db = await import('./db.js');
+  await db.initDb();
+  db.run("INSERT INTO users (id,username,password_hash) VALUES (1,'fixture','unused')");
+  db.run("INSERT INTO tracked_owners (id,user_id,archidekt_username) VALUES (1,1,'fixture')");
+  db.run("INSERT INTO tracked_decks (id,user_id,tracked_owner_id,archidekt_deck_id,deck_name,notes) VALUES (1,1,1,1,'Fixture','kept')");
+  db.run('ALTER TABLE tracked_decks DROP COLUMN print_text_choices');
+  vi.resetModules(); db = await import('./db.js'); await db.initDb();
+  expect(db.get('SELECT notes, print_text_choices FROM tracked_decks')).toEqual({ notes: 'kept', print_text_choices: null });
+  const { savePrintTextChoices } = await import('./lib/printTextChoices.js');
+  const choices = [{ scryfallId: 'aaaaaaaa-0000-4000-8000-000000000001', textProfile: 'medium-v1' }];
+  savePrintTextChoices(1, 1, { choices });
+  vi.resetModules(); db = await import('./db.js'); await db.initDb();
+  expect(JSON.parse(db.get('SELECT print_text_choices FROM tracked_decks').print_text_choices)).toEqual(choices);
+});
+
 describe('saved artwork revision migration', () => {
   it('preserves legacy choices, explicit resets and never-configured decks at revision zero across restarts', async () => {
     let db = await import('./db.js');
