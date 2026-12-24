@@ -12,6 +12,7 @@ import Icon from './Icon';
 import ActionMenu from './ActionMenu';
 import DeckListView from './DeckListView';
 import { collectDeckIdentifiers, fetchCardData } from '../lib/scryfall';
+import { versionLabel } from '../lib/versionLabel';
 import './SharedDeckView.css';
 
 function formatDate(iso) {
@@ -161,10 +162,10 @@ export default function SharedDeckView({ shareId }) {
         </div>
         {snapshots.length >= 2 ? <form className="shared-deck-compare" onSubmit={event => { event.preventDefault(); if (compareA && compareB) void loadChangelog(compareA, compareB); }}>
           <label>Before<select value={compareA} onChange={event => setCompareA(event.target.value)} aria-label="Select older version">
-            {snapshots.map(version => <option key={version.id} value={version.id}>{version.nickname || formatDate(version.created_at)}</option>)}
+            {snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version)}</option>)}
           </select></label>
           <label>After<select value={compareB} onChange={event => setCompareB(event.target.value)} aria-label="Select newer version">
-            {snapshots.map(version => <option key={version.id} value={version.id}>{version.nickname || formatDate(version.created_at)}</option>)}
+            {snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version)}</option>)}
           </select></label>
           <button className="btn btn-primary" disabled={!compareA || !compareB || changelogLoading} type="submit">{changelogLoading ? 'Comparing…' : 'Compare versions'}</button>
         </form> : <p className="shared-deck-empty">A second saved version is needed to compare changes.</p>}

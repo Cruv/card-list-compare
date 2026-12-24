@@ -31,10 +31,9 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.79.0';
+const APP_VERSION = '2.79.1';
 const WHATS_NEW = [
-  'Ready and finished PDFs expire 24 hours after generation. Saved backs stay available until resolved.',
-  'Keep your batch lists and artwork choices for regeneration after PDFs expire.',
+  'Saved versions now show their date and time when you compare them, so versions with the same name are easy to tell apart.',
 ];
 
 function getResetToken() {

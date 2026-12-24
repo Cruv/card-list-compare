@@ -40,6 +40,7 @@ import useDeckArtwork, { deckCommanders } from '../hooks/useDeckArtwork';
 import DeckArtwork from './DeckArtwork';
 import Icon from './Icon';
 import ActionMenu from './ActionMenu';
+import { versionLabel } from '../lib/versionLabel';
 
 function formatDate(dateStr) {
   if (!dateStr) return null;
@@ -919,10 +920,10 @@ export default function DeckPage({ deckId, initialPrintJobId }) {
               </div>
               <form className="deck-page-compare" onSubmit={event => { event.preventDefault(); handleCompareSnapshots(); }}>
                 <label>Before<select value={compareA} onChange={e => setCompareA(e.target.value)} aria-label="Select older version">
-                  <option value="">Choose a version</option>{snapshots.map(version => <option key={version.id} value={version.id}>{version.nickname || formatDateTime(version.created_at)}{version.id === deck.paper_snapshot_id ? ' · Paper' : ''}</option>)}
+                  <option value="">Choose a version</option>{snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version)}{version.id === deck.paper_snapshot_id ? ' · Paper' : ''}</option>)}
                 </select></label>
                 <label>After<select value={compareB} onChange={e => setCompareB(e.target.value)} aria-label="Select newer version">
-                  <option value="">Choose a version</option>{snapshots.map(version => <option key={version.id} value={version.id}>{version.nickname || formatDateTime(version.created_at)}{version.id === snapshots[0]?.id ? ' · Latest' : ''}</option>)}
+                  <option value="">Choose a version</option>{snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version)}{version.id === snapshots[0]?.id ? ' · Latest' : ''}</option>)}
                 </select></label>
                 <button className="btn btn-primary btn-sm" disabled={!compareA || !compareB || comparisonLoading} type="submit">{comparisonLoading ? 'Comparing…' : 'Compare versions'}</button>
               </form>
@@ -933,7 +934,7 @@ export default function DeckPage({ deckId, initialPrintJobId }) {
             {comparisonDiff && (
               <div className="deck-page-inline-diff">
                 <div className="deck-page-inline-diff-header">
-                  <h3>{comparisonPair ? `${comparisonPair.before.nickname || formatDateTime(comparisonPair.before.created_at)} → ${comparisonPair.after.nickname || formatDateTime(comparisonPair.after.created_at)}` : 'Changes'}</h3>
+                  <h3>{comparisonPair ? `${versionLabel(comparisonPair.before)} → ${versionLabel(comparisonPair.after)}` : 'Changes'}</h3>
                   {comparisonTexts && <PrintComparisonButton {...comparisonTexts} listName={`${deck.deck_name} comparison`} />}
 
                 </div>
