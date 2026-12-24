@@ -1,5 +1,12 @@
 # Current work checkpoint
 
+## Small white text on Dahle die-cut PDFs
+
+- v2.80.0 starts at `97bd065` and adds **Small white text** (Standard, Light boost, Medium boost) for Dahle A4 and Letter. v2.80.1 starts at `26c49b3` and corrects what a review of that option and of the v2.79.1 version dates found.
+- The boost now leaves a bold letter as scanned when bright artwork runs into it (MH3 320 and 325), skips frame and artwork chips beside a title (MUL 163z, DFT 409 Japanese), judges a line with descenders as one line, and skips thin lines printed among the dots of a coarse old scan (2ED 269). **Standard** PDFs match v2.79.0 byte for byte in 24 Dahle combinations.
+- A batch whose numbered stacks do not fit asks for smaller batches. The version menus stay inside a narrow Safari page, and versions saved in the same minute show seconds.
+- December 24 checks were digital: 361 Scryfall faces compared before and after, a 250-card Medium batch, Chrome, and Playwright WebKit at 320 and 390 px. No sheet was printed. Compare one Standard and one Medium sheet on the household paper before relying on the option.
+
 ## Exact printings on refresh and in Print
 
 - v2.78.2 starts at `1418bee`. Archidekt printing IDs distinguish scans at the same set and collector number. A missing or conflicting identity on an included card stops the refresh and preserves the previous list. Maybeboard and Considering cards are skipped first.

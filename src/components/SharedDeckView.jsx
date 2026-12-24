@@ -162,10 +162,10 @@ export default function SharedDeckView({ shareId }) {
         </div>
         {snapshots.length >= 2 ? <form className="shared-deck-compare" onSubmit={event => { event.preventDefault(); if (compareA && compareB) void loadChangelog(compareA, compareB); }}>
           <label>Before<select value={compareA} onChange={event => setCompareA(event.target.value)} aria-label="Select older version">
-            {snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version)}</option>)}
+            {snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version, snapshots)}</option>)}
           </select></label>
           <label>After<select value={compareB} onChange={event => setCompareB(event.target.value)} aria-label="Select newer version">
-            {snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version)}</option>)}
+            {snapshots.map(version => <option key={version.id} value={version.id}>{versionLabel(version, snapshots)}</option>)}
           </select></label>
           <button className="btn btn-primary" disabled={!compareA || !compareB || changelogLoading} type="submit">{changelogLoading ? 'Comparing…' : 'Compare versions'}</button>
         </form> : <p className="shared-deck-empty">A second saved version is needed to compare changes.</p>}

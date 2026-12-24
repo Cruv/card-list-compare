@@ -305,6 +305,46 @@ class DahlePunchTests(unittest.TestCase):
                 else:
                     self.assertGreater(change, 40)
 
+    def test_text_boost_judges_a_line_with_descenders_as_one_line(self):
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        card = Image.new("RGB", (745, 1040), "#503038")
+        draw = ImageDraw.Draw(card)
+        text = "Baggy Piggy Hall Illus"
+        # Pale veins run into letters of the first words, which end lower because of g and y.
+        for index in (0, 1, 6, 7, 12, 13):
+            _, top, right, _ = draw.textbbox((60 + draw.textlength(text[:index], font=style["font"]), 72), text[index], **style)
+            draw.line((right - 3, top + 2, right + 4, top - 5), fill="#afafaf", width=2)
+        draw.text((60, 72), text, fill="white", stroke_fill="white", **style)
+        boosted = boost_light_text(card, "light-v1")
+        if boosted is not None:
+            self.assertLessEqual(self.difference(boosted, card.resize(boosted.size, Image.Resampling.LANCZOS)).max(), 4)
+
+    def test_text_boost_leaves_a_letter_alone_when_one_patch_of_artwork_joins_it(self):
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        card = Image.new("RGB", (745, 1040), "#503038")
+        draw = ImageDraw.Draw(card)
+        before, after = "Echoes of the Enchantm", "ent Realm"
+        left, _, right, _ = draw.textbbox((60 + draw.textlength(before[:-1], font=style["font"]), 72), "m", **style)
+        # In a long line, one pink petal behind the "m" is a tiny share of all letters.
+        draw.rectangle((right - 2, 90, right + 3, 95), fill="#f0c8f0")
+        for x, text in ((60, before), (right + 12, after)):
+            draw.text((x, 72), text, fill="white", stroke_fill="white", **style)
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        boosted = boost_light_text(card, "light-v1")
+        self.assertGreater(self.difference(boosted, plain, (100, 130, 2 * left - 40, 230)).max(), 40)
+        self.assertLessEqual(self.difference(boosted, plain, (2 * right, 176, 2 * right + 10, 196)).max(), 4)
+
+    def test_text_boost_leaves_a_thin_line_alone_among_the_dots_of_a_coarse_print(self):
+        for name, dotted in (("dotted", True), ("clean", False)):
+            card = Image.new("RGB", (745, 1040), "#6a5040")
+            ImageDraw.Draw(card).text((60, 660), "Mono Artifact", font=ImageFont.load_default(20), fill="white")
+            if dotted:
+                pixels = np.array(card)
+                pixels[650:692:6, 40:240:6] = 235
+                card = Image.fromarray(pixels)
+            with self.subTest(name=name):
+                self.assertEqual(boost_light_text(card, "medium-v1") is None, dotted)
+
     def test_text_boost_keeps_shaded_artwork_beside_a_bold_line(self):
         card = Image.new("RGB", (745, 1040), "black")
         draw = ImageDraw.Draw(card)
@@ -337,6 +377,38 @@ class DahlePunchTests(unittest.TestCase):
         inside = [np.asarray(image.convert("L").crop(word)) for image in (plain, boosted)]
         inside = [np.median(image[inside[0] > 215]) for image in inside]
         self.assertAlmostEqual(inside[1], inside[0], delta=6)
+
+    def test_text_boost_does_not_weld_letters_to_a_bright_highlight_behind_them(self):
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        for name, highlight in (("highlight", True), ("clean", False)):
+            card = Image.new("RGB", (745, 1040), "#8c7a68")
+            draw = ImageDraw.Draw(card)
+            left, right = (60 + draw.textlength(text, font=style["font"]) for text in ("Wrath of ", "Wrath of th"))
+            if highlight:
+                # A pale streak of the artwork, almost as bright as the letters, runs behind "th".
+                draw.polygon(((left - 6, 88), (right, 80), (right, 92), (left - 6, 98)), fill="#dcecee")
+            draw.text((60, 72), "Wrath of the Skies", fill="white", stroke_fill="white", **style)
+            plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+            boosted = boost_light_text(card, "light-v1")
+            # Between the "t" and the "h", where the streak shows through.
+            gap = int(2 * (60 + draw.textlength("Wrath of t", font=style["font"])))
+            with self.subTest(name=name):
+                # The rest of the title is smoothed either way.
+                self.assertGreater(self.difference(boosted, plain, (100, 130, 2 * int(left) - 44, 230)).max(), 40)
+                self.assertLessEqual(self.difference(boosted, plain, (gap - 8, 150, gap + 8, 200)).max(), 15 if highlight else 255)
+
+    def test_text_boost_does_not_paint_a_chip_of_artwork_in_the_white_of_the_title(self):
+        card = Image.new("RGB", (745, 1040), "black")
+        draw = ImageDraw.Draw(card)
+        style = {"font": ImageFont.load_default(30), "stroke_width": 1}
+        draw.text((60, 72), "Creature of Loops", fill="white", stroke_fill="white", **style)
+        left = draw.textbbox((60, 72), "Creature of Loops", **style)[2] + 6
+        # Cream artwork shows through a gap in the outline. It is too small to have an inside.
+        draw.polygon(((left, 92), (left + 9, 86), (left + 9, 88), (left + 2, 95)), fill="#e7dcca")
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        boosted = boost_light_text(card, "light-v1")
+        self.assertGreater(self.difference(boosted, plain, (100, 130, 2 * left - 20, 230)).max(), 40)
+        self.assertLessEqual(self.difference(boosted, plain, (2 * left - 2, 160, 2 * left + 30, 200)).max(), 4)
 
     def test_text_boost_includes_descenders_dashes_and_short_last_words(self):
         card = Image.new("RGB", (745, 1040), "black")

@@ -30,12 +30,13 @@ can combine this setting with either foil choice and with the strip guides.
 The page label names the boost.
 
 Print one **Standard** sheet and one boosted sheet first, using the same paper and
-printer settings, and compare them after drying. Saved MPC artwork is not changed.
+printer settings, and compare them after drying. Saved MPC artwork and complete
+meld results are not changed.
 The setting cannot add detail missing from the scan. It looks for lines of light
 letters on dark areas, so a very short line or light text over a busy or bright
 background can stay as it was. Boosted PDFs are about twice as large and take a
 little longer to generate. Split a double-sided batch of more than about 200
-boosted cards if it reports that the PDF is too large.
+boosted cards if it reports that the PDFs are too large.
 
 ## Print and cut
 

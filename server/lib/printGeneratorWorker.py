@@ -697,7 +697,7 @@ def find_light_text(rgb):
     # Part of a stroke that runs into equally bright artwork is not in the mask. Do not redraw such a letter.
     merged = (white > 200) & ~mask
     grain = []
-    for shape, (_, baseline, _, bold) in line.items():
+    for shape, (_, baseline, tone, bold) in line.items():
         kind[shape + 1] = 1
         if bold:
             top, bottom, left, right = boxes[shape]
@@ -706,12 +706,18 @@ def find_light_text(rgb):
             # Pixels away from every full-bright one are not strokes: they fade behind artwork or are background grain.
             stray = (own & ~grow(own & (white[around] > level[shape] - 50))).sum()
             touches = (grow(own) & merged[around]).sum()
-            kind[shape + 1] = 0 if touches > 2 or stray > .1 * areas[shape] else 2
-            grain.append((baseline, stray, areas[shape]))
-    # On a textured ground the grain clings to a few letters, so the whole line decides.
+            # A shape that is duller than the line is artwork or frame showing between the letters.
+            duller = level[shape] < tone - 35
+            kind[shape + 1] = 0 if touches > 2 or duller or stray > min(12, .1 * areas[shape]) else 2
+            grain.append((bold, baseline, stray, areas[shape]))
+        else:
+            # Beside thin letters, the dots of a coarse print pass for punctuation.
+            grain.append((bold, baseline, areas[shape] <= 3, 1))
+    # On a textured ground the grain clings to a few letters, so the whole line decides. Descenders end lower.
+    weights, baselines, strays, sizes = np.array(grain, dtype=np.float64).T
     for shape, (_, baseline, _, bold) in line.items():
-        row = [(stray, area) for other, stray, area in grain if abs(baseline - other) <= 4]
-        if bold and sum(stray for stray, _ in row) > .01 * sum(area for _, area in row):
+        row = (weights == bold) & (np.abs(baselines - baseline) <= 10)
+        if strays[row].sum() > (.01 if bold else .5) * sizes[row].sum():
             kind[shape + 1] = 0
     return kind[labels] == 1, kind[labels] == 2
 
@@ -780,8 +786,11 @@ def smooth_letters(fine, rgb, bold):
     visible = np.abs(window_sum(window_sum(visible, 4), 4)) / 81 ** 2
     for around, reach in letters:
         area = tuple(slice(side.start * 4, side.stop * 4) for side in around)
-        if np.percentile(visible[area], 90) > 20:
-            change[area] *= 1 - enlarge(reach.astype(np.uint8), Image.Resampling.NEAREST)
+        near = enlarge(reach.astype(np.uint8), Image.Resampling.NEAREST)
+        seen = visible[area] > 20
+        # A spot of artwork joined to a wide shape is a small share of it, so its size counts too: 960 pixels are 0.4 mm2.
+        if seen.mean() > .1 or (seen * near).sum() > 960:
+            change[area] *= 1 - near
     return fine + change[..., None] * contrast
 
 

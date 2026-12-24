@@ -10,6 +10,15 @@ results are linked below rather than repeated as work to do.
 - Older native Archidekt trackers can lack a source-tracking status record. **Check for updates** reports a card-specific refresh failure, but a background failure on one of these trackers is visible only when the owner checks manually. Extend the saved status to those older trackers.
 - Update the external ManaSync verification harness to use CLC’s one-original ownership contract. The old full harness still calls the retired `withShortages` helper. Scoped HTTP verification of the current contract is recorded in [CURRENT_WORK](CURRENT_WORK.md).
 
+## Small white text — open after the v2.80.1 review
+
+None of these is known to be visible at reading distance except where noted. Decide after a paper comparison.
+
+- Smoothing bold lettering makes its thinnest strokes slightly fainter, about 11–18% on the type line of Kratos, Stoic Father (SLD 2213). Keeping them at full strength changes the look of the option, so it needs the owner’s choice.
+- A word can come out in two weights when some of its letters touch and form a run wider than 70 scan pixels (SLD 159 “Demonlord”, MUL 129 “enters”). Medium shows it if you look closely.
+- Pen-and-ink artwork can pass for a line of lettering (VOW 322 back, NEO 359 back). A 0.6 mm piece of one pen line disappears on NEO 359.
+- A few white mana and tap symbols are thickened slightly (BLB 352, TMT 281, PKHM 254s) although symbols should be skipped.
+
 ## Saved artwork — conflict protection implemented
 
 Tracked-deck artwork saves now check a durable revision; stale edits and resets cannot

@@ -11,6 +11,17 @@ describe('versionLabel', () => {
     expect(labels[0]).toBe(`archidekt source · ${short(2026, 11, 20, 3, 14, 5)}`);
   });
 
+  it('adds seconds only for versions with the same name saved in the same minute', () => {
+    const versions = [
+      { id: 1, nickname: 'Restored version', created_at: '2026-12-20 03:14:05' },
+      { id: 2, nickname: 'Restored version', created_at: '2026-12-20 03:14:55' },
+      { id: 3, nickname: null, created_at: '2026-12-20 03:14:55' },
+    ];
+    const [first, second, unnamed] = versions.map(version => versionLabel(version, versions));
+    expect(first).not.toBe(second);
+    expect(unnamed).toBe(short(2026, 11, 20, 3, 14, 55));
+  });
+
   it('shows only the date when a version has no name', () => {
     expect(versionLabel({ nickname: null, created_at: '2026-12-20 03:14:05' })).toBe(short(2026, 11, 20, 3, 14, 5));
   });

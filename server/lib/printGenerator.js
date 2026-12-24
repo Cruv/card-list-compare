@@ -67,6 +67,7 @@ const PRINT_PRESETS = Object.freeze({
 });
 const MAX_PDF_BYTES = 1024 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 2 * MAX_PDF_BYTES;
+const TOO_LARGE = 'The PDFs are too large for one batch. Split it into smaller batches.';
 const DEFAULT_DATA = process.env.DB_PATH ? path.dirname(path.resolve(process.env.DB_PATH))
   : fileURLToPath(new URL('../data', import.meta.url));
 
@@ -200,8 +201,8 @@ export function createPrintGenerator(options = {}) {
         async function completedPdf(id) {
           const filename = path.join(working, `${id}.pdf`);
           const size = (await fs.stat(filename)).size;
-          if (!size || size > MAX_PDF_BYTES) throw new Error('Generated PDF exceeds the 1 GiB artifact limit');
-          if (completedBytes + size > maxOutputBytes) throw new Error('Generated PDFs exceed the remaining job storage budget');
+          if (!size) throw new Error('Generated PDF is empty');
+          if (size > MAX_PDF_BYTES || completedBytes + size > maxOutputBytes) throw new Error(TOO_LARGE);
           completedBytes += size;
           const hash = createHash('sha256');
           for await (const buffer of createReadStream(filename, { signal })) hash.update(buffer);
@@ -247,8 +248,7 @@ export function createPrintGenerator(options = {}) {
             images.push(...result.images);
             parts.push(path.join(chunkDirectory, 'sheet.pdf'));
             partBytes += (await fs.stat(parts.at(-1))).size;
-            if (partBytes > MAX_PDF_BYTES) throw new Error('Generated PDF exceeds the 1 GiB artifact limit');
-            if (completedBytes + partBytes > maxOutputBytes) throw new Error('Generated PDFs exceed the remaining job storage budget');
+            if (partBytes > MAX_PDF_BYTES || completedBytes + partBytes > maxOutputBytes) throw new Error(TOO_LARGE);
             onProgress({ phase: 'generating', completedSheets: ++completedSheets, totalSheets });
           }
           const stagedOutput = path.join(working, `${group.id}.pdf`);
@@ -276,7 +276,10 @@ export function createPrintGenerator(options = {}) {
             inputs: packets.map(packet => path.join(working, `${packet.id}.pdf`)),
             ...(ordinary ? { ordinary: path.join(working, `${ordinary.id}.pdf`) } : {}),
             output: path.join(working, `${id}.pdf`), pageCount, byteLimit: Math.min(MAX_PDF_BYTES, maxOutputBytes - completedBytes) }));
-          await execute(['stack', request]);
+          try { await execute(['stack', request]); }
+          catch (error) {
+            throw /exceeds the remaining job storage budget/.test(error.message) ? new Error(TOO_LARGE) : error;
+          }
           stackDownloads.push({ ...await completedPdf(id), kind: id, pageCount, sheetCount: pageCount });
         }
         if (signal?.aborted) throw signal.reason || new Error('PDF generation canceled');

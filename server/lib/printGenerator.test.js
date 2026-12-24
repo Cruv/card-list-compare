@@ -608,7 +608,7 @@ describe('PDF adapter publication', () => {
     const generator = createPrintGenerator({ runtime, run });
     await expect(generator.generate({ outputDir: directory, maxOutputBytes: 100, cards: [
       { id: 'one', frontPath: '/a.png' }, { id: 'two', frontPath: '/b.png', backPath: '/c.png' },
-    ] })).rejects.toThrow('remaining job storage budget');
+    ] })).rejects.toThrow('too large for one batch. Split it');
     expect(run.mock.calls.map(([, args]) => args[1])).toEqual(['chunk', 'merge', 'chunk']);
     expect(await fs.readdir(directory)).toEqual([]);
   });
@@ -626,7 +626,7 @@ describe('PDF adapter publication', () => {
     const generator = createPrintGenerator({ runtime, run });
     await expect(generator.generate({ outputDir: directory, maxOutputBytes: 100,
       cards: [{ id: 'one', frontPath: '/a.png' }],
-    })).rejects.toThrow('remaining job storage budget');
+    })).rejects.toThrow('too large for one batch. Split it');
     expect(await fs.readdir(directory)).toEqual([]);
   });
 
@@ -656,6 +656,19 @@ describe('PDF adapter publication', () => {
     expect((await fs.readdir(directory)).sort()).toEqual(['double-faced-001.pdf', 'fronts.pdf', 'stack-backs.pdf', 'stack-fronts.pdf']);
   });
 
+  it('asks to split a batch when the numbered stacks do not fit, instead of showing the helper output', async () => {
+    const runtime = { capture: () => ({ directory: '/runtime', revision: 'fixed' }) };
+    const run = async (_command, args) => {
+      const request = JSON.parse(await fs.readFile(args[2], 'utf8'));
+      if (args[1] === 'stack') throw new Error('python failed (1): Traceback (most recent call last):\nValueError: Stack PDF exceeds the remaining job storage budget');
+      if (args[1] === 'chunk') await fs.writeFile(path.join(request.directory, 'result.json'), '{"images":[]}');
+      await fs.writeFile(args[1] === 'chunk' ? path.join(request.directory, 'sheet.pdf') : request.output, Buffer.alloc(50));
+    };
+    await expect(createPrintGenerator({ runtime, run }).generate({ outputDir: await temp(), cards: [
+      { id: 'one', frontPath: '/a', backPath: '/b' },
+    ] })).rejects.toThrow(/^The PDFs are too large for one batch\. Split it into smaller batches\.$/);
+  });
+
   it('accounts for both downloads and cleans up a failed backs assembly before publishing', async () => {
     const directory = await temp();
     const runtime = { capture: () => ({ directory: '/runtime', revision: 'fixed' }) };
@@ -673,7 +686,7 @@ describe('PDF adapter publication', () => {
     const generator = createPrintGenerator({ runtime, run });
     await expect(generator.generate({ outputDir: directory, maxOutputBytes: 149, cards: [
       { id: 'paired-token', frontPath: '/a', backPath: '/b' },
-    ] })).rejects.toThrow('remaining job storage budget');
+    ] })).rejects.toThrow('too large for one batch. Split it');
     expect(limits).toEqual([99, 49]);
     expect(await fs.readdir(directory)).toEqual([]);
   });
@@ -719,7 +732,7 @@ describe('PDF adapter publication', () => {
     const generator = createPrintGenerator({ runtime, run });
     await expect(generator.generate({ outputDir: directory,
       cards: Array.from({ length: 8 }, (_, i) => ({ id: `${i}`, frontPath: '/front.png' })),
-    })).rejects.toThrow('1 GiB');
+    })).rejects.toThrow('too large for one batch');
     expect(run).toHaveBeenCalledTimes(2);
     expect(await fs.readdir(directory)).toEqual([]);
   });
@@ -759,7 +772,7 @@ describe('PDF adapter publication', () => {
     await expect(createPrintGenerator({ runtime, run }).generate({ outputDir: directory,
       maxOutputBytes: failure === 'budget' ? 100 : 1000,
       cards: Array.from({ length: 8 }, (_, i) => ({ id: `copy-${i}`, frontPath: '/a.png', backPath: '/b.png' })),
-    })).rejects.toThrow(failure === 'decode' ? 'Packet 2 back image' : 'remaining job storage budget');
+    })).rejects.toThrow(failure === 'decode' ? 'Packet 2 back image' : 'too large for one batch. Split it');
     expect(run.mock.calls.map(([, args]) => args[1])).toEqual(['chunk', 'merge', 'chunk']);
     expect(await fs.readdir(directory)).toEqual([]);
     expect(release).toHaveBeenCalledOnce();

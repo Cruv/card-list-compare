@@ -149,8 +149,8 @@ the Standard artwork on the same stock. [Foil stock proof](DAHLE_A4_PUNCH.md#foi
 
 If small white text fills in on dark card areas, choose **Light boost** or **Medium boost**
 under **Small white text** in a Dahle review. It thickens that text on Scryfall images
-and leaves saved MPC artwork unchanged. Compare a test sheet with **Standard** on the same
-paper and printer settings first. [Small white text](DAHLE_A4_PUNCH.md#small-white-text)
+and leaves saved MPC artwork and complete meld results unchanged. Compare a test sheet with
+**Standard** on the same paper and printer settings first. [Small white text](DAHLE_A4_PUNCH.md#small-white-text)
 
 With companion 2.56.0+, entering the print queue also posts **Print job queued** to the
 connected Discord channel, with the requester, saved batch label, card count, queue time

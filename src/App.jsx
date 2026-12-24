@@ -31,10 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.80.0';
+const APP_VERSION = '2.80.1';
 const WHATS_NEW = [
-  'Die-cut PDFs can now thicken small white text on dark cards. Choose Light boost or Medium boost under Small white text.',
-  'The setting is off by default. Print one Standard sheet and one boosted sheet to compare them on your paper.',
+  'Small white text in die-cut PDFs no longer redraws bright artwork or frame lines beside a card’s name.',
+  'Comparing saved versions no longer makes the page slide sideways in Safari on a phone.',
 ];
 
 function getResetToken() {
