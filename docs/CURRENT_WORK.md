@@ -5,13 +5,14 @@
 - v2.83.0 starts at `b035609`. The owner chose Light and Medium in a comparison printed from a tracked deck, and the choices were not saved. That print is a standalone list without a deck. **Print cards** in a deck’s Changes view or version history now passes the deck’s id to the review, which loads the choices from `GET /api/decks/:id/print-text` and saves changes there. The request, plan hash and batch are unchanged.
 - Editing the source list ends the link. Shared decks and the Compare page never have one. If the saved choices cannot be read, the review says so and can still print.
 - Choices made before v2.83.0 in a comparison were kept only in that batch.
+- The household server runs v2.83.0 since December 24, source `364e362`, image digest `sha256:308cb434…2fc4`, and previously ran v2.82.0. The recovery point is `clc-20261225T042032349878Z`. All web files matched on both addresses, and the Mac companion reconnected and was not changed.
 
 ## Smoother Medium white text
 
 - v2.82.0 starts at `a3ce22a`. The owner printed a batch with Light and Medium. Most cards improved, but Kratos, Stoic Father (SLD 2213, Medium) had unevenly shaped and dimmer letters in the bottom right of the rules box, where the box is darkest. The letters were equally white in the PDF. Slanted strokes kept the steps of the scan, and four i-dots were skipped. A simulation of ink spread made the letters dimmer on the darker ground.
 - The owner picked version B of six samples. **Medium** now redraws thin letters with a smooth outline, wider on dark ground. `clean_letters` leaves coarse or faint scans and dense Chinese and Japanese characters with the earlier thickening. Both boosts now include the skipped i-dots, and Light is otherwise unchanged.
 - December 24 checks were digital: 304 Scryfall faces compared with v2.81.0. No letters were lost, 66 faces were redrawn, and 132 gained dots. The cards of the printed batch and the other marked cards in that deck were also viewed. The new Medium has not been printed yet.
-- The household server runs v2.82.0 since December 24, source `ae97f58`, image digest `sha256:cc5c3cb0…3be075`, and previously ran v2.81.0. After a rehearsal on an isolated copy, all rows matched the stopped recovery point `clc-20261225T010209217007Z` except three new companion log lines about the 13-second restart. The installed PDF generator drew Kratos exactly as in the local check. The Mac companion reconnected and was not changed.
+- The household server ran v2.82.0 from December 24, source `ae97f58`, image digest `sha256:cc5c3cb0…3be075`, and previously ran v2.81.0. After a rehearsal on an isolated copy, all rows matched the stopped recovery point `clc-20261225T010209217007Z` except three new companion log lines about the 13-second restart. The installed PDF generator drew Kratos exactly as in the local check. The Mac companion reconnected and was not changed.
 
 ## White text on individual cards
 
