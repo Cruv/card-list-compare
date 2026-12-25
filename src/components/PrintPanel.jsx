@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { previewPrintPlan, savePrintArtToDeck, savePrintTextChoices, createPrintJob, getPrintJobs, getPrintJob, getPrintJobActivity, getPrintQueue, queuePrintJob, cancelPrintJob, expirePrintArtifacts, downloadPrintArtifact, stagePrintJobConfirmations,
+import { previewPrintPlan, savePrintArtToDeck, getPrintTextChoices, savePrintTextChoices, createPrintJob, getPrintJobs, getPrintJob, getPrintJobActivity, getPrintQueue, queuePrintJob, cancelPrintJob, expirePrintArtifacts, downloadPrintArtifact, stagePrintJobConfirmations,
   getStandalonePrintJobs, getStandalonePrintJob, getStandalonePrintJobActivity, previewStandalonePrintJob, createStandalonePrintJob, queueStandalonePrintJob, cancelStandalonePrintJob, expireStandalonePrintArtifacts } from '../lib/api';
 import DeckInput from './DeckInput';
 import ConfirmModal from './ConfirmModal';
@@ -116,6 +116,9 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
   const [comparison, setComparison] = useState(storedRequest?.comparison ?? autoComparison?.comparison ?? null);
   const [listName, setListName] = useState(storedRequest?.listName ?? autoComparison?.listName ?? '');
   const [cardText, setCardText] = useState(storedRequest?.cardText ?? autoComparison?.cardText ?? '');
+  // A comparison opened from a tracked deck shares that deck's white text choices until its list is replaced.
+  const [comparedDeckId, setComparedDeckId] = useState(autoComparison?.deckId ?? null);
+  const textDeckId = standalone ? (comparison ? comparedDeckId : null) : deckId;
   const [previousDraft, setPreviousDraft] = useState(null);
   const [confirmNewList, setConfirmNewList] = useState(false);
   const storedTokenRequest = !standalone && storedRequest?.mode === 'tokens' ? storedRequest : null;
@@ -137,10 +140,10 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
   const [dahleCutGuides, setDahleCutGuides] = useState(() => storedRequest ? storedRequest.dahleCutGuides === true : true);
   const [foilProfile, setFoilProfile] = useState(() => storedRequest?.foilProfile);
   const [textProfile, setTextProfile] = useState(() => storedRequest?.textProfile);
-  // White text choices by exact printing. A tracked deck saves them as they change.
+  // White text choices by exact printing. They are saved with a tracked deck as they change.
   const [textByCard, setTextByCard] = useState(() => textChoicesByCard(storedRequest?.textChoices));
   const [textSaveError, setTextSaveError] = useState('');
-  const unsavedText = useRef({});
+  const unsavedText = useRef({}); // By deck, so a failed save never reaches another one.
   const textSaving = useRef(Promise.resolve());
   const [deckSideboard, setDeckSideboard] = useState(storedCardRequest?.includeSideboard ?? false);
   const [tokenSideboard, setTokenSideboard] = useState(storedTokenRequest?.includeSideboard ?? false);
@@ -282,12 +285,13 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
   function switchDraft(draft, comparisonId) {
     if (requestRef.current || busy) return;
     const nextPaper = draft.paperSize ? newPrintPaperChoice(printPaperChoice(draft)) : null;
-    const current = { listName, cardText, comparison, replacePrintings, includeSideboard, excludeBasicLands, additionalCardText, excludedCards, removedCards, printingOverrides, registrationMarks, foilProfile: draftFoilProfile, textProfile: draftTextProfile, ...draftPaperOptions(draftPaper, dahleCutGuides) };
+    const current = { listName, cardText, comparison, deckId: comparedDeckId, textByCard, replacePrintings, includeSideboard, excludeBasicLands, additionalCardText, excludedCards, removedCards, printingOverrides, registrationMarks, foilProfile: draftFoilProfile, textProfile: draftTextProfile, ...draftPaperOptions(draftPaper, dahleCutGuides) };
     setPreviousDraft(hasListContent ? current : null);
     forgetSourceImportUndo();
     extraEditOnFocus.current = null;
     revisionRef.current += 1;
     setListName(draft.listName || ''); setCardText(draft.cardText || ''); setComparison(draft.comparison || null);
+    setComparedDeckId(draft.deckId ?? null); setTextByCard(draft.textByCard || {}); setTextSaveError('');
     setReplacePrintings(draft.replacePrintings ?? false); setIncludeSideboard(draft.includeSideboard ?? false);
     setExcludeBasicLands(draft.excludeBasicLands ?? true); setAdditionalCardText(draft.additionalCardText || '');
     setExcludedCards(draft.excludedCards || []); setRemovedCards(draft.removedCards || []);
@@ -514,18 +518,20 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
     if (requestRef.current || busy) return;
     const changes = Object.fromEntries(keys.map(key => [key, textProfile]));
     setTextByCard(previous => ({ ...previous, ...changes }));
-    if (standalone) return;
-    Object.assign(unsavedText.current, changes);
+    if (!textDeckId) return;
+    const unsaved = unsavedText.current[textDeckId] ??= {};
+    Object.assign(unsaved, changes);
     // One save at a time keeps quick changes in order. A failed one goes along with the next.
     textSaving.current = textSaving.current.then(async () => {
-      const sent = Object.entries(unsavedText.current).slice(0, 250).map(([scryfallId, textProfile]) => ({ scryfallId, textProfile }));
+      const sent = Object.entries(unsaved).slice(0, 250).map(([scryfallId, textProfile]) => ({ scryfallId, textProfile }));
       if (!sent.length) return;
       try {
-        const { textChoices } = await savePrintTextChoices(deckId, sent);
+        const { textChoices } = await savePrintTextChoices(textDeckId, sent);
         for (const { scryfallId, textProfile } of sent) {
-          if (unsavedText.current[scryfallId] === textProfile) delete unsavedText.current[scryfallId];
+          if (unsaved[scryfallId] === textProfile) delete unsaved[scryfallId];
         }
-        setTextByCard({ ...textChoicesByCard(textChoices), ...unsavedText.current });
+        // Print may show another list by now, so a comparison keeps the choices it shows.
+        if (!standalone) setTextByCard({ ...textChoicesByCard(textChoices), ...unsaved });
         setTextSaveError('');
       } catch { setTextSaveError('Your white text choice could not be saved with this deck. It still applies to this batch.'); }
     });
@@ -710,6 +716,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       const paperOptions = { ...printPaperRequest(selectedPaper, { dahleCutGuides: selectedDahleCutGuides }), foilProfile: selectedFoilProfile, textProfile: selectedTextProfile };
       // The review returns the deck's saved choices, so finish saving the latest one first.
       await textSaving.current;
+      const savedText = standalone && textDeckId && manualPunch ? getPrintTextChoices(textDeckId).then(({ textChoices }) => textChoices, () => null) : undefined;
       const data = tokensOnly ? await previewPrintPlan(deckId, { ...tokenPrintOptions(tokenInput), ...paperOptions })
         : standalone ? await previewStandalonePrintJob({
         mode: 'adhoc', listName, cardText, comparison: comparison || undefined, artSource: 'scryfall', includeSideboard, replacePrintings,
@@ -722,6 +729,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
         excludedCards: nextExcludedCards, printingOverrides: nextOverrides,
         ...paperOptions,
       });
+      const textChoices = standalone ? await savedText : data.textChoices;
       if (revision !== revisionRef.current) return;
       if (tokensOnly && (data.plan.mode !== 'tokens' || data.plan.target?.id !== tokenInput.snapshotId)) throw new Error('The server did not review the selected deck tokens. Review the list again.');
       if (!tokensOnly && !reviewedArtScopesMatch(nextOverrides, data.plan.printingOverrides)) {
@@ -734,7 +742,9 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
       if (data.plan.foilProfile !== selectedFoilProfile) throw new Error('The reviewed foil color did not match your selection. Review the print list again.');
       if (data.plan.textProfile !== selectedTextProfile) throw new Error('The reviewed small white text setting did not match your selection. Review the print list again.');
       setPlan(data.plan);
-      if (!standalone) setTextByCard({ ...textChoicesByCard(data.textChoices), ...unsavedText.current });
+      if (!standalone || textChoices) setTextByCard({ ...textChoicesByCard(textChoices), ...unsavedText.current[textDeckId] });
+      if (textChoices === null) setTextSaveError('The white text choices saved with this deck could not be loaded. Review the list again to load them.');
+      else if (standalone && !Object.keys(unsavedText.current[textDeckId] || {}).length) setTextSaveError('');
       if (!tokensOnly && deckArtConflict) {
         const included = new Set([...data.plan.cards, ...(data.plan.removedCards || []), ...(data.plan.excludedBasicLands || [])]
           .filter(card => card.baseQuantity > 0).map(card => card.selectionKey));
@@ -789,7 +799,7 @@ function PrintWorkspace({ deck, snapshots = [], standalone = false, initialCompa
     setExcludedCards([]);
     setRemovedCards([]);
     setPrintingOverrides([]);
-    if (standalone) setTextByCard({});
+    if (standalone) { setTextByCard({}); setComparedDeckId(null); }
     setPendingArt([]);
     setDeckArtConflict(false);
     setReplacePrintings(false);

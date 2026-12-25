@@ -162,6 +162,9 @@ router.post('/:deckId/print-art', route(async (req, res) => {
   const result = await savePrintArtToDeck(req.user.userId, deckId(req), req.body || {});
   res.status(result.changed ? 201 : 200).json(result);
 }));
+router.get('/:deckId/print-text', route((req, res) => {
+  res.set('Cache-Control', 'private, no-store').json({ textChoices: savedPrintTextChoices(req.user.userId, deckId(req)) });
+}));
 router.put('/:deckId/print-text', route((req, res) => {
   res.json({ textChoices: savePrintTextChoices(req.user.userId, deckId(req), req.body || {}) });
 }));

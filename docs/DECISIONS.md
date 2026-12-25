@@ -570,7 +570,9 @@ the whole batch remains as an alternative and is not combined with individual ch
 and a choice that is remembered like saved artwork.
 **How.** Like registration marks, `textChoices` is chosen when the PDF is generated. It is
 part of the request receipt, not the reviewed plan hash, so toggling needs no new review.
-A save names only the cards it changes, so it needs no revision check. **Leave as is** is
+A save names only the cards it changes, so it needs no revision check.
+A comparison printed from a tracked deck reads and saves the same choices. Its batch still
+belongs to no deck. **Leave as is** is
 saved as `standard` and stops the call-out for that printing.
 **Medium.** After a printed batch, the owner found Medium uneven where the text box of SLD 2213
 is darkest, and picked the version with smooth outlines and extra width on dark ground from

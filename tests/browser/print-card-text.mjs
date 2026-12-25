@@ -244,7 +244,122 @@ try {
   await toggle.waitFor();
   assert.equal(await toggle.isChecked(), true);
 
-  console.log('Individual white text choices passed on desktop, 320 px, an older server and another layout.');
+  await page.close();
+
+  // A comparison opened from a deck uses and updates the choices saved with that deck. A replaced list does not.
+  for (const width of [1280, 320]) {
+    const page = await browser.newPage({ serviceWorkers: 'block', viewport: { width, height: 900 } });
+    page.setDefaultTimeout(8000);
+    const saved = new Map([[ids[kratos], 'medium-v1']]), saves = [], creates = [], errors = [];
+    let failReads = false, failSaves = false, reads = 0, job;
+    const section = cardsIn => ({ cardsIn, cardsOut: [], quantityChanges: [], printingChanges: [], unchangedCount: 1, totalUniqueCards: 5 });
+    const versions = [snapshot, { ...snapshot, id: 98, created_at: '2026-12-23T02:00:00Z', deck_text: '1 Kratos, Stoic Father' }];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      localStorage.setItem('clc-auth-token', 'card-text-fixture');
+      localStorage.setItem('clc-print-paper-default:41', 'dahle-a4-punch');
+    });
+    await page.route('**/*', async route => {
+      const request = route.request(), url = new URL(request.url()), path = url.pathname;
+      const send = (json, status = 200) => route.fulfill({ status, json });
+      if (url.hostname === 'cards.scryfall.io') return route.fulfill({ contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: pictures[path.split('/')[1]] });
+      if (url.origin !== origin) return route.abort();
+      if (!path.startsWith('/api/')) return route.continue();
+      if (path === '/api/auth/me') return send({ user: { id: 41, username: 'Fixture' } });
+      if (path === '/api/decks/12') return send({ deck: { id: 12, deck_name: 'Fixture deck', source_type: 'manual', commanders: '[]', tags: [] } });
+      if (path === '/api/decks/12/snapshots') return send({ snapshots: versions });
+      if (path === '/api/decks/12/changelog') return send({ before: versions[1], after: versions[0], diff: { mainboard: section([{ name: solRing, quantity: 1, setCode: 'sld', collectorNumber: '2' }]), sideboard: section([]), hasSideboard: false, commanders: [] } });
+      if (path === '/api/scryfall/cards/collection') return send({ data: [], not_found: [] });
+      const textChoices = () => [...saved].map(([scryfallId, textProfile]) => ({ scryfallId, textProfile }));
+      if (path === '/api/decks/12/print-text') {
+        if (request.method() === 'GET') { reads++; return failReads ? send({ error: 'Synthetic failure' }, 500) : send({ textChoices: textChoices() }); }
+        const { choices } = request.postDataJSON();
+        saves.push(choices);
+        if (failSaves) return send({ error: 'Synthetic failure' }, 500);
+        for (const choice of choices) saved.set(choice.scryfallId, choice.textProfile);
+        return send({ textChoices: textChoices() });
+      }
+      if (path === '/api/print-lists/plan') return send({ plan: { ...request.postDataJSON(), cards, resolvedCards, ordinaryCopies: 4, doubleFacedCopies: 1, totalCopies: 5, readyToGenerate: true, planHash }, capabilities, generator });
+      if (path === '/api/print-lists/jobs' && request.method() === 'POST') {
+        creates.push(request.postDataJSON());
+        job = { ...creates.at(-1), id: jobId, state: 'ready', deckName: 'Fixture batch', totalCopies: 5, artifacts: [], manifestSha256: planHash, createdAt: '2026-12-24T03:00:00Z', updatedAt: '2026-12-24T03:01:00Z' };
+        return send({ job }, 202);
+      }
+      if (path === `/api/print-lists/jobs/${jobId}`) return send({ job });
+      if (path.startsWith('/api/print-lists/jobs')) return send({ activeCount: 0, jobs: job ? [job] : [], watchedJobs: [], watching: false, capabilities, generator, station: null });
+      assert.equal(request.method(), 'GET', `Unexpected write to ${path}`);
+      return send({ items: [], snapshots: versions });
+    });
+    const review = page.getByRole('region', { name: 'Print list review' });
+    const toggle = name => review.getByRole('checkbox', { name: `Thicken white text on ${name}`, exact: true });
+    const reviewList = async () => {
+      await page.getByRole('button', { name: 'Review print list', exact: true }).click();
+      await toggle(kratos).waitFor();
+    };
+    const openComparison = async () => {
+      await page.goto(`${origin}/#library/12`);
+      await page.getByRole('button', { name: 'Changes', exact: true }).click();
+      await page.getByRole('combobox', { name: 'Select older version' }).selectOption('98');
+      await page.getByRole('combobox', { name: 'Select newer version' }).selectOption('99');
+      await page.getByRole('button', { name: 'Compare versions', exact: true }).click();
+      await page.locator('.deck-page-inline-diff').getByRole('button', { name: 'Print cards', exact: true }).click();
+      await page.getByText('From Compare', { exact: true }).waitFor();
+    };
+    const strength = name => review.getByRole('combobox', { name: `White text strength for ${name}` });
+
+    await openComparison();
+    await reviewList();
+    assert.equal(await strength(kratos).inputValue(), 'medium-v1');
+    assert.equal(await toggle(aloy).isChecked(), false);
+    await toggle(aloy).check();
+    await toggle(aloy).uncheck();
+    await toggle(solRing).check();
+    await strength(solRing).selectOption('medium-v1');
+    await review.getByRole('button', { name: 'Generate PDFs', exact: true }).click();
+    await page.getByRole('region', { name: 'Current print batch' }).waitFor();
+    assert.deepEqual(saves, [[aloy, 'light-v1'], [aloy, 'standard'], [solRing, 'light-v1'], [solRing, 'medium-v1']]
+      .map(([name, textProfile]) => [{ scryfallId: ids[name], textProfile }]));
+    assert.deepEqual(creates[0].textChoices, [kratos, solRing].map(name => ({ scryfallId: ids[name], textProfile: 'medium-v1' })));
+    assert.equal(Object.hasOwn(creates[0], 'deckId'), false);
+
+    // The next comparison remembers them. If they cannot be read, the review says so and still works.
+    failReads = true;
+    await openComparison();
+    await reviewList();
+    await review.getByText(/saved with this deck could not be loaded/).waitFor();
+    assert.equal(await toggle(solRing).isChecked(), false);
+    failReads = false;
+    await review.getByRole('checkbox', { name: /Include strip cut lines/ }).uncheck();
+    await review.getByRole('button', { name: 'Review updated list' }).click();
+    await review.getByText(/saved with this deck could not be loaded/).waitFor({ state: 'detached' });
+    assert.equal(await strength(solRing).inputValue(), 'medium-v1');
+
+    // Editing the source list ends the link, so later choices stay with the batch. Another comparison starts from the deck again.
+    failSaves = true;
+    await toggle(solRing).uncheck();
+    await review.getByText(/could not be saved with this deck/).waitFor();
+    failSaves = false;
+    // Another review keeps the unsaved choice and says it is still unsaved.
+    await review.getByRole('checkbox', { name: /Include strip cut lines/ }).check();
+    await review.getByRole('button', { name: 'Review updated list' }).click();
+    await review.getByRole('button', { name: 'Generate PDFs', exact: true }).waitFor();
+    await review.getByText(/could not be saved with this deck/).waitFor();
+    assert.equal(await toggle(solRing).isChecked(), false);
+    const before = saves.length, readsBefore = reads;
+    await review.getByRole('button', { name: 'Edit source list', exact: true }).click();
+    await page.getByRole('textbox', { name: 'After list' }).fill('1 Sol Ring');
+    await reviewList();
+    assert.equal(await review.getByText(/could not be saved with this deck/).count(), 0);
+    await toggle(kratos).uncheck();
+    assert.deepEqual([saves.length, reads], [before, readsBefore]);
+    await openComparison();
+    await reviewList();
+    assert.deepEqual([await strength(kratos).inputValue(), await strength(solRing).inputValue()], ['medium-v1', 'medium-v1']);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  console.log('Individual white text choices passed on desktop, 320 px, an older server, another layout and deck comparisons.');
 } finally {
   await browser.close();
   server.close();

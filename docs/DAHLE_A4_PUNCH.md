@@ -39,8 +39,9 @@ and any other card can be thickened too.
 
 A tracked deck remembers each choice for that exact printing, including **Leave as is**.
 A different printing starts without a choice. A token with another token on its back has
-one choice for each side. A pasted list keeps its choices for that
-batch only. Regenerating a saved batch keeps the cards chosen in it.
+one choice for each side. **Print cards** on a deck's comparison or saved version uses and
+updates the same choices. A pasted list, a shared deck, the Compare page and a comparison
+whose source list you edit keep their choices for that batch only. Regenerating a saved batch keeps the cards chosen in it.
 
 To treat every card the same way, choose **Light boost** or **Medium boost** under
 **Small white text**. That setting replaces the individual choices for the batch and

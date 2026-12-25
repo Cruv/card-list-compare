@@ -9,13 +9,16 @@ function valid(value) {
     && typeof value.listName === 'string' && value.listName.length <= 120
     && typeof value.cardText === 'string' && value.cardText.trim().length > 0 && value.cardText.length <= 100000
     && typeof value.comparison?.beforeText === 'string' && value.comparison.beforeText.length <= 100000
-    && ['changes', 'full'].includes(value.comparison.mode);
+    && ['changes', 'full'].includes(value.comparison.mode)
+    && (value.deckId === undefined || (Number.isSafeInteger(value.deckId) && value.deckId > 0));
 }
 
-/** Keep the displayed comparison intact through sign-in without replacing a saved print draft. */
-export function savePrintComparison(storage, { beforeText = '', afterText, listName = 'Compared lists', mode = 'changes' }, userId = null) {
+/** Keep the displayed comparison intact through sign-in without replacing a saved print draft.
+ * A tracked deck's id lets the review use the white text choices saved with that deck. */
+export function savePrintComparison(storage, { beforeText = '', afterText, listName = 'Compared lists', mode = 'changes', deckId }, userId = null) {
   const value = { id: createOperationId(), userId: userId == null ? null : String(userId),
-    listName: String(listName).slice(0, 120), cardText: afterText, comparison: { beforeText, mode } };
+    listName: String(listName).slice(0, 120), cardText: afterText, comparison: { beforeText, mode },
+    ...(deckId === undefined ? {} : { deckId: Number(deckId) }) };
   if (!valid(value)) throw new Error('Print lists need a nonempty After list, with at most 100,000 characters per list.');
   storage.setItem(PRINT_COMPARISON_KEY, JSON.stringify(value));
   return value;

@@ -511,6 +511,7 @@ export const previewPrintPlan = (deckId, options) =>
   apiFetch(`/decks/${deckId}/print-plan`, { method: 'POST', body: JSON.stringify(options), timeout: 90_000 });
 export const savePrintArtToDeck = (deckId, options) =>
   apiFetch(`/decks/${deckId}/print-art`, { method: 'POST', body: JSON.stringify(options), timeout: 30_000 });
+export const getPrintTextChoices = deckId => apiFetch(`/decks/${deckId}/print-text`);
 export const savePrintTextChoices = (deckId, choices) =>
   apiFetch(`/decks/${deckId}/print-text`, { method: 'PUT', body: JSON.stringify({ choices }) });
 export const createPrintJob = (deckId, options) =>

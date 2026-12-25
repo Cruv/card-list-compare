@@ -1,5 +1,11 @@
 # Current work checkpoint
 
+## White text choices in deck comparisons
+
+- v2.83.0 starts at `b035609`. The owner chose Light and Medium in a comparison printed from a tracked deck, and the choices were not saved. That print is a standalone list without a deck. **Print cards** in a deck’s Changes view or version history now passes the deck’s id to the review, which loads the choices from `GET /api/decks/:id/print-text` and saves changes there. The request, plan hash and batch are unchanged.
+- Editing the source list ends the link. Shared decks and the Compare page never have one. If the saved choices cannot be read, the review says so and can still print.
+- Choices made before v2.83.0 in a comparison were kept only in that batch.
+
 ## Smoother Medium white text
 
 - v2.82.0 starts at `a3ce22a`. The owner printed a batch with Light and Medium. Most cards improved, but Kratos, Stoic Father (SLD 2213, Medium) had unevenly shaped and dimmer letters in the bottom right of the rules box, where the box is darkest. The letters were equally white in the PDF. Slanted strokes kept the steps of the scan, and four i-dots were skipped. A simulation of ink spread made the letters dimmer on the darker ground.

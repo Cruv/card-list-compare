@@ -31,10 +31,9 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.82.0';
+const APP_VERSION = '2.83.0';
 const WHATS_NEW = [
-  'Medium white text now prints with smooth, even letters, with extra weight where the text box is darkest.',
-  'Light and Medium no longer skip the dots on some letters.',
+  'Printing a comparison from a deck now uses and remembers the white text choices saved with that deck.',
 ];
 
 function getResetToken() {

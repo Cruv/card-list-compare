@@ -272,7 +272,7 @@ export default function TimelineOverlay({ deckId, entry, prevSnapshotId, deckNam
             )}
           </div>
 
-          {activeTab === 'changes' && diffResult && changelogTexts && <PrintComparisonButton {...changelogTexts} listName={`${deckName} comparison`} />}
+          {activeTab === 'changes' && diffResult && changelogTexts && <PrintComparisonButton {...changelogTexts} deckId={deckId} listName={`${deckName} comparison`} />}
 
           {/* Copy buttons for Changes tab */}
           {activeTab === 'changes' && diffForExport && !noChanges && (
@@ -290,7 +290,7 @@ export default function TimelineOverlay({ deckId, entry, prevSnapshotId, deckNam
           {/* Copy buttons for Full Deck tab */}
           {activeTab === 'deck' && deckText && (
             <div className="timeline-overlay-buttons">
-              <PrintComparisonButton beforeText="" afterText={deckText} listName={deckName} mode="full" />
+              <PrintComparisonButton beforeText="" afterText={deckText} deckId={deckId} listName={deckName} mode="full" />
               <ActionMenu label="Export" ariaLabel="Export version cards">
               <CopyButton
                 getText={() => formatForArchidekt(deckText, commanders || [])}

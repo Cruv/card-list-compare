@@ -25,6 +25,17 @@ describe('comparison to print review handoff', () => {
     consumePrintComparison(db, newer.id);
     expect(loadPrintComparison(db, 42)).toBeNull();
   });
+  it('carries a tracked deck only when the comparison came from one', () => {
+    const db = storage();
+    expect(savePrintComparison(db, { afterText: '1 Sol Ring' }, 42)).not.toHaveProperty('deckId');
+    savePrintComparison(db, { afterText: '1 Sol Ring', deckId: '12' }, 42);
+    expect(loadPrintComparison(db, 42).deckId).toBe(12);
+    for (const deckId of [0, -1, 1.5, 'deck', null]) {
+      expect(() => savePrintComparison(db, { afterText: '1 Sol Ring', deckId }, 42)).toThrow();
+      db.setItem(PRINT_COMPARISON_KEY, JSON.stringify({ ...savePrintComparison(db, { afterText: '1 Sol Ring' }, 42), deckId }));
+      expect(loadPrintComparison(db, 42)).toBeNull();
+    }
+  });
   it('allows an empty baseline but rejects empty targets and oversized or corrupted input', () => {
     const db = storage();
     expect(savePrintComparison(db, { afterText: '1 Sol Ring' }).comparison.beforeText).toBe('');

@@ -105,6 +105,16 @@ describe('white text choices saved with a deck', () => {
     expect((await review()).textChoices).toEqual([{ scryfallId: kratos, textProfile: 'light-v1' }]);
   });
 
+  it('returns the saved choices to their owner without a review', async () => {
+    const read = (deck, user) => send(`/decks/${deck}/print-text`, 'GET', undefined, user);
+    expect(await (await read(1, 1)).json()).toEqual({ textChoices: [] });
+    await save([{ scryfallId: kratos, textProfile: 'medium-v1' }]);
+    const response = await read(1, 1);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(await response.json()).toEqual({ textChoices: [{ scryfallId: kratos, textProfile: 'medium-v1' }] });
+    for (const [deck, user] of [[1, 2], [2, 1], [99, 1]]) expect((await read(deck, user)).status).toBe(404);
+  });
+
   it('keeps the newest thousand choices and still prints when the saved value is unreadable', async () => {
     const old = Array.from({ length: 1000 }, () => ({ scryfallId: crypto.randomUUID(), textProfile: 'light-v1' }));
     db.run('UPDATE tracked_decks SET print_text_choices = ? WHERE id = 1', [JSON.stringify(old)]);

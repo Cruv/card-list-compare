@@ -935,7 +935,7 @@ export default function DeckPage({ deckId, initialPrintJobId }) {
               <div className="deck-page-inline-diff">
                 <div className="deck-page-inline-diff-header">
                   <h3>{comparisonPair ? `${versionLabel(comparisonPair.before, snapshots)} → ${versionLabel(comparisonPair.after, snapshots)}` : 'Changes'}</h3>
-                  {comparisonTexts && <PrintComparisonButton {...comparisonTexts} listName={`${deck.deck_name} comparison`} />}
+                  {comparisonTexts && <PrintComparisonButton {...comparisonTexts} deckId={deckId} listName={`${deck.deck_name} comparison`} />}
 
                 </div>
                 {!comparisonStats.noChanges && (
