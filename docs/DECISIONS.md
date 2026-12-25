@@ -572,6 +572,9 @@ and a choice that is remembered like saved artwork.
 part of the request receipt, not the reviewed plan hash, so toggling needs no new review.
 A save names only the cards it changes, so it needs no revision check. **Leave as is** is
 saved as `standard` and stops the call-out for that printing.
+**Medium.** After a printed batch, the owner found Medium uneven where the text box of SLD 2213
+is darkest, and picked the version with smooth outlines and extra width on dark ground from
+six samples. Light keeps its look. Both keep their profile names, so saved choices still apply.
 **Cost.** Each new picture is measured in the browser, which takes about 20 ms per card face.
 **Where.** `server/lib/printTextChoices.js`, `server/lib/printPaper.js` (`textChoiceOptions`),
 `src/lib/thinWhiteText.js`, `src/components/PrintCardText.jsx`.

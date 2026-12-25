@@ -1,11 +1,17 @@
 # Current work checkpoint
 
+## Smoother Medium white text
+
+- v2.82.0 starts at `a3ce22a`. The owner printed a batch with Light and Medium. Most cards improved, but Kratos, Stoic Father (SLD 2213, Medium) had unevenly shaped and dimmer letters in the bottom right of the rules box, where the box is darkest. The letters were equally white in the PDF. Slanted strokes kept the steps of the scan, and four i-dots were skipped. A simulation of ink spread made the letters dimmer on the darker ground.
+- The owner picked version B of six samples. **Medium** now redraws thin letters with a smooth outline, wider on dark ground. `clean_letters` leaves coarse or faint scans and dense Chinese and Japanese characters with the earlier thickening. Both boosts now include the skipped i-dots, and Light is otherwise unchanged.
+- December 24 checks were digital: 304 Scryfall faces compared with v2.81.0. No letters were lost, 66 faces were redrawn, and 132 gained dots. The cards of the printed batch and the other marked cards in that deck were also viewed. The new Medium has not been printed yet.
+
 ## White text on individual cards
 
 - v2.81.0 starts at `15f1874`. Each card in a Dahle review can have its white text thickened on its own. The choice belongs to the exact printing and is saved in `tracked_decks.print_text_choices`. **Small white text** still offers one setting for every card.
 - The browser measures the stroke width of white rules text in Scryfall’s card pictures and marks thin ones. Of 1,726 cards that were not used to choose the cut-off, it marked 26: 20 of 698 borderless cards and 6 of 36 from Secret Lair, and none of 467 regular frames, 350 showcase frames or 175 tokens.
 - Toggling a card does not need another review. A batch without chosen cards keeps its request, plan and PDFs. The generator must confirm the setting of each chosen card, and a database trigger stops v2.80.1 from publishing such a batch without it.
-- December 24 checks were digital, in Chrome with a disposable copy of the app and live Scryfall pictures. No sheet was printed. The comparison sheet for Standard, Light and Medium has not been reported back yet.
+- December 24 checks were digital, in Chrome with a disposable copy of the app and live Scryfall pictures. No sheet was printed.
 - The household server runs v2.81.0 since December 24, source `a2943f6`, image digest `sha256:fe6ffe51…26268`, and previously ran v2.79.0. The upgrade was rehearsed on an isolated copy, where v2.79.0 also opened the upgraded database. All rows in the 40 tables matched the stopped recovery point `clc-20261224T213707755079Z`. The two batches with parked backs stayed parked. The Mac companion reconnected and was not changed.
 
 ## Small white text on Dahle die-cut PDFs

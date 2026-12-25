@@ -24,7 +24,12 @@ color. [Epson color settings](https://files.support.epson.com/docid/cpd5/cpd5987
 Ink can spread into small white text on dark card areas and fill it in. Select
 **Thicken white text** on a card in a Dahle print review, then choose **Light** or
 **Medium**. Both thicken small white text on dark areas and smooth larger white
-lettering on Scryfall images, on fronts and backs. Medium applies the stronger change.
+lettering on Scryfall images, on fronts and backs.
+
+Medium is the stronger choice. Where the scan is clean, it redraws small letters with a
+smooth outline and makes them slightly wider on the darkest parts of the text box, where
+ink fills in white strokes the most. On coarse or blurred scans, and on dense Chinese and
+Japanese characters, it only thickens the letters, because redrawing them would lose detail.
 
 The review marks cards whose white rules text is unusually thin with **Thin white text**
 and names them above the list. Choose **Thicken** or **Leave as is**. Most of these are

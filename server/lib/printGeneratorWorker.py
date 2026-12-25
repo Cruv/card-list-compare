@@ -68,7 +68,8 @@ FOIL_PROFILES = {
     "rainbow-v1": ("Rainbow foil", 16, 1.16),
     "surge-v1": ("Surge foil", 10, 1.12),
 }
-# The flag also spreads thin strokes across corners, for a slightly heavier letter.
+# The flag spreads thin strokes across corners too, for a heavier letter. Where the scan is clean, it redraws
+# them with a smooth contour that is wider on darker ground.
 TEXT_PROFILES = {
     "light-v1": ("Light text boost", False),
     "medium-v1": ("Medium text boost", True),
@@ -691,7 +692,13 @@ def find_light_text(rgb):
         beside = ((box[:, 2] < boxes[frontier, 3] + 16) & (box[:, 3] > boxes[frontier, 2] - 16)
                   # A solid shape that is duller than the letters is a mana symbol or part of the frame.
                   & (core[waiting][:, None] > tone - 35)
-                  & (box[:, 0] >= top - .35 * tall - 2) & (box[:, 1] <= bottom + .55 * tall + 2) & (box[:, 1] > top + .2 * tall))
+                  & (box[:, 0] >= top - .35 * tall - 2) & (box[:, 1] <= bottom + .55 * tall + 2)
+                  # The dot of an i can end above the other letters. It stands right over its own stem.
+                  & ((box[:, 1] > top + .2 * tall)
+                     | ((areas[waiting][:, None] >= 4) & (level[waiting][:, None] > tone - 35)
+                        & (box[:, 3] - box[:, 2] <= .3 * tall) & (box[:, 1] - box[:, 0] <= .3 * tall)
+                        & (center[waiting][:, None] >= boxes[frontier, 2]) & (center[waiting][:, None] <= boxes[frontier, 3])
+                        & (box[:, 1] <= boxes[frontier, 0]) & (box[:, 1] >= boxes[frontier, 0] - .4 * tall))))
         found = beside.any(axis=1)
         line.update((shape, line[frontier[near]]) for shape, near in zip(waiting[found], beside[found].argmax(axis=1)))
         frontier = waiting[found]
@@ -752,6 +759,83 @@ def thicken_letters(fine, thin, diagonal):
     return fine + (wide - fine) * zone
 
 
+def clean_letters(rgb, thin):
+    """Pick the thin letters that are scanned cleanly enough to redraw. One decision per card keeps its text even."""
+    import numpy as np
+
+    labels, boxes, areas = connected_shapes(thin)
+    opened = window_extreme(window_extreme(rgb, 13, np.minimum), 13, np.maximum)
+    lettering = grow(thin)
+    # Ground at most two pixels wide with a stroke on both sides, along a row or a column.
+    gaps = np.zeros(thin.shape, dtype=bool)
+    for strokes, found in ((thin, gaps), (thin.T, gaps.T)):
+        side = np.pad(strokes, ((0, 0), (2, 2)))
+        before, after = (side[:, 1:-3], side[:, :-4]), (side[:, 3:-1], side[:, 4:])
+        found |= ~strokes & ((before[0] & (after[0] | after[1])) | (before[1] & after[0]))
+    # Dots and other small marks follow the letters around them.
+    quality = np.full((len(boxes), 3), np.nan)
+    for shape in np.nonzero(areas >= 12)[0]:
+        top, bottom, left, right = boxes[shape]
+        around = np.s_[max(0, top - 4):bottom + 4, max(0, left - 4):right + 4]
+        own = labels[around] == shape + 1
+        level = np.percentile(rgb[around][own], 90, axis=0)
+        cover = (rgb[around] - opened[around]).min(axis=2) / np.maximum((level - opened[around]).min(axis=2), 30)
+        edge = grow(own)
+        ring = grow(grow(edge)) & ~lettering[around]
+        quality[shape] = (np.percentile(cover[ring], 90) if ring.any() else 0, (cover[own] < .6).mean(), (gaps[around] & edge).sum())
+    texture, faint, narrow = quality.T
+    clean = np.zeros(len(boxes) + 1, dtype=bool)
+    footer = boxes[:, 0] >= .925 * rgb.shape[0]
+    for group in (footer, ~footer):
+        measured = group & (areas >= 12)
+        # Wider strokes would close the many narrow gaps inside Chinese and Japanese characters.
+        if measured.any() and np.median(texture[measured]) <= .25 and np.median(faint[measured]) <= .1 \
+                and (narrow[measured] > 40).sum() < 3:
+            clean[1:] |= group & ~(texture > .4) & ~(faint > .35)
+    return clean[labels]
+
+
+def redraw_thin_letters(fine, rgb, thin):
+    """Give thin strokes a smooth, wider contour.
+
+    Darker ground holds more ink, which closes a white stroke when printed, so strokes there get more width.
+    """
+    import numpy as np
+
+    labels, boxes, areas = connected_shapes(thin)
+    opened = window_extreme(window_extreme(rgb, 13, np.minimum), 13, np.maximum)
+    # Letters keep their own tone. Dots and other small marks have too few pixels and take the tone of the line.
+    tone = np.empty_like(rgb)
+    tone[:] = np.percentile(rgb[thin], 90, axis=0)
+    for shape in np.nonzero(areas >= 12)[0]:
+        top, bottom, left, right = boxes[shape]
+        around = np.s_[max(0, top - 2):bottom + 2, max(0, left - 2):right + 2]
+        own = labels[around] == shape + 1
+        reach = grow(grow(own)) & ((labels[around] == 0) | own)
+        tone[around][reach] = np.percentile(rgb[around][own], 90, axis=0)
+    letter = np.stack([enlarge(tone[..., channel], Image.Resampling.BILINEAR) for channel in range(3)], axis=-1)
+    ground = np.stack([enlarge(opened[..., channel], Image.Resampling.BICUBIC) for channel in range(3)], axis=-1)
+    contrast = letter - ground
+    cover = np.clip((fine - ground).min(axis=2) / np.maximum(contrast.min(axis=2), 30), 0, 1)
+    near = enlarge(grow(thin).astype(np.uint8), Image.Resampling.NEAREST)
+    # This radius evens out the steps of a slanted stroke. The low cut keeps its hairlines.
+    stroke = np.pad(soften(cover * near, 2) > .36, 1)
+    luma = opened @ np.array([.299, .587, .114], dtype=np.float32)
+    even = window_sum(luma, 4) / window_sum(np.ones_like(luma), 4)
+    # In quarter scan pixels: 1 on a ground of 60 or lighter, rising to 1.5 on a ground of 15 or darker.
+    width = 1 + .5 * np.clip((60 - enlarge(even.astype(np.float32), Image.Resampling.BICUBIC)) / 45, 0, 1)
+    rows, columns = near.shape
+    straight, corner = (np.logical_or.reduce([stroke[y:y + rows, x:x + columns] for y, x in offsets])
+                        for offsets in (((0, 1), (2, 1), (1, 0), (1, 2)), ((0, 0), (0, 2), (2, 0), (2, 2))))
+    ink = np.maximum(straight * np.minimum(width - .5, 1), corner * (width - 2 ** .5 + .5))
+    ink[stroke[1:-1, 1:-1]] = 1
+    zone, edge = soften(near, 1), soften(enlarge(grow(grow(thin)).astype(np.uint8), Image.Resampling.NEAREST), 1)
+    change = ink * edge - cover
+    # Steps are removed only inside the strokes. Around them the letter may only grow.
+    change = change * zone + np.maximum(change, 0) * (1 - zone)
+    return fine + change[..., None] * contrast
+
+
 def smooth_letters(fine, rgb, bold):
     """Give bold strokes a clean contour that covers the same area, leaving everything around them as it was."""
     import numpy as np
@@ -802,6 +886,8 @@ def boost_light_text(artwork, profile):
 
     rgb = np.asarray(artwork, dtype=np.float32)
     thin, bold = find_light_text(rgb)
+    heavier = TEXT_PROFILES[profile][1]
+    clean = clean_letters(rgb, thin) if heavier and thin.any() else np.zeros_like(thin)
     chosen = thin | bold
     rows = np.nonzero(chosen.any(axis=1))[0]
     if not len(rows):
@@ -818,8 +904,11 @@ def boost_light_text(artwork, profile):
         own[line[0] - top:line[-1] + 1 - top] = True
         thin_here, bold_here = thin[area] & own, bold[area] & own
         fine = enlarge(rgb[area].astype(np.uint8), Image.Resampling.LANCZOS).astype(np.float32)
-        if thin_here.any():
-            fine = thicken_letters(fine, thin_here, TEXT_PROFILES[profile][1])
+        clean_here = clean[area] & own
+        if (thin_here & ~clean_here).any():
+            fine = thicken_letters(fine, thin_here & ~clean_here, heavier)
+        if clean_here.any():
+            fine = redraw_thin_letters(fine, rgb[area], clean_here)
         if bold_here.any():
             fine = smooth_letters(fine, rgb[area], bold_here)
         band = Image.fromarray(np.rint(fine).clip(0, 255).astype(np.uint8)).reduce(2)

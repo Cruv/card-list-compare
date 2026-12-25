@@ -31,10 +31,10 @@ import WhatsNewModal from './components/WhatsNewModal';
 import { PRINT_COMPARISON_EVENT, loadPrintComparison, consumePrintComparison } from './lib/printComparisonHandoff';
 import './App.css';
 
-const APP_VERSION = '2.81.0';
+const APP_VERSION = '2.82.0';
 const WHATS_NEW = [
-  'Thicken the small white text on just the cards that need it when you review a die-cut print list.',
-  'Cards with unusually thin white text are pointed out for you, and each deck remembers what you choose.',
+  'Medium white text now prints with smooth, even letters, with extra weight where the text box is darkest.',
+  'Light and Medium no longer skip the dots on some letters.',
 ];
 
 function getResetToken() {

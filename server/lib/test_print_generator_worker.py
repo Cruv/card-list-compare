@@ -13,8 +13,8 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, Num
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from printGeneratorWorker import (CROWNED_LANDSCAPE, DAHLE_A4_PUNCH, DAHLE_LETTER_PUNCH, POINTS_PER_MM,
-                                  boost_light_text, chunk, compensate_foil, connected_shapes, dahle_face, identify_pages, image_copy,
-                                  merge, mirror_artwork_edges, proof,
+                                  boost_light_text, chunk, clean_letters, compensate_foil, connected_shapes, dahle_face,
+                                  find_light_text, identify_pages, image_copy, merge, mirror_artwork_edges, proof,
                                   repair_scan_fringe, stack, validate_pdf)
 
 
@@ -427,6 +427,102 @@ class DahlePunchTests(unittest.TestCase):
                           ("last word", (118, 1424, 160, 1460))):
             with self.subTest(name=name):
                 self.assertGreater(self.difference(boosted, plain, box).max(), 40)
+
+    def test_text_boost_includes_the_dot_of_an_i_among_tall_letters(self):
+        card = Image.new("RGB", (745, 1040), "black")
+        draw = ImageDraw.Draw(card)
+        for column in range(24):
+            x = 60 + 12 * column
+            # Every fourth letter is an i whose dot is level with the top of the tall letters.
+            draw.rectangle((x, 667 if column % 4 == 3 else 660, x + 1, 679), fill="white")
+            if column % 4 == 3:
+                draw.rectangle((x, 660, x + 2, 662), fill="white")
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        for profile in ("light-v1", "medium-v1"):
+            boosted = boost_light_text(card, profile)
+            for column in range(3, 24, 4):
+                x = 2 * (60 + 12 * column)
+                with self.subTest(profile=profile, column=column):
+                    self.assertGreater(self.difference(boosted, plain, (x - 3, 1317, x + 9, 1329)).max(), 40)
+
+    def test_medium_text_boost_smooths_the_steps_of_slanted_strokes(self):
+        card = Image.new("RGB", (745, 1040), "black")
+        draw = ImageDraw.Draw(card)
+        for column in range(24):
+            for row in range(18):
+                x = 80 + 14 * column - row // 3
+                draw.rectangle((x, 660 + row, x + 1, 660 + row), fill="white")
+
+        def roughness(image):
+            """How far the left edge of each stroke strays from a straight line, in pixels."""
+            lines = np.asarray(image.convert("L"), dtype=np.float32)[1326:1350]
+            rows, strays = np.arange(len(lines)), []
+            for column in range(3, 20):
+                left = 2 * (80 + 14 * column) - 24
+                stroke = lines[:, left:left + 30]
+                edge = (stroke * np.arange(30)).sum(axis=1) / stroke.sum(axis=1) - stroke.sum(axis=1) / 510
+                strays.append(np.abs(edge - np.polyval(np.polyfit(rows, edge, 1), rows)).mean())
+            return np.mean(strays)
+
+        plain = card.resize((1490, 2080), Image.Resampling.LANCZOS)
+        self.assertLess(roughness(boost_light_text(card, "medium-v1")), .8 * roughness(plain))
+
+    def test_medium_text_boost_gives_letters_more_width_on_darker_ground(self):
+        def ink(paper, profile):
+            level = 255 - paper
+            card = self.text_card(paper=(paper,) * 3)
+            boosted, plain = boost_light_text(card, profile), card.resize((1490, 2080), Image.Resampling.LANCZOS)
+            cover = [np.clip((np.asarray(image.convert("L").crop((100, 1300, 1400, 1430)), dtype=float) - paper) / level, 0, 1).sum()
+                     for image in (boosted, plain)]
+            return cover[0] / cover[1]
+
+        self.assertGreater(ink(10, "medium-v1"), 1.05 * ink(70, "medium-v1"))
+        self.assertAlmostEqual(ink(10, "light-v1"), ink(70, "light-v1"), delta=.04)
+
+    def test_medium_text_boost_redraws_only_cleanly_scanned_letters(self):
+        font = ImageFont.load_default(18)
+
+        def card(paper="black", ink="white"):
+            image = Image.new("RGB", (745, 1040), paper)
+            for row, text in enumerate(("When this creature enters, draw a card.", "Until end of turn, it gains flying.")):
+                ImageDraw.Draw(image).text((60, 660 + 26 * row), text, font=font, fill=ink)
+            return image
+
+        clean = card()
+        printed = card("#202020")
+        # The dots of a coarse print around the letters.
+        dots = np.asarray(printed).copy()
+        dots[::3, ::3] = np.maximum(dots[::3, ::3], 110)
+        # A blurred scan leaves the hairlines faint.
+        faint = clean.filter(ImageFilter.GaussianBlur(1.5)).point(lambda value: min(255, value * 2.4))
+        # Characters built from many parallel strokes with two pixels between them.
+        dense = card()
+        for column in range(12):
+            x = 60 + 24 * column
+            for bar in range(5):
+                ImageDraw.Draw(dense).rectangle((x, 720 + 4 * bar, x + 16, 721 + 4 * bar), fill="white")
+            ImageDraw.Draw(dense).rectangle((x, 720, x + 1, 737), fill="white")
+        for name, image, redrawn in (("clean", clean, True), ("coarse print", Image.fromarray(dots), False),
+                                     ("faint", faint, False), ("dense", dense, False)):
+            rgb = np.asarray(image, dtype=np.float32)
+            thin, _ = find_light_text(rgb)
+            chosen = clean_letters(rgb, thin)
+            with self.subTest(name=name):
+                self.assertGreater(thin.sum(), 1500)
+                self.assertFalse((chosen & ~thin).any())
+                self.assertEqual(chosen.sum(), thin.sum() if redrawn else 0)
+
+    def test_medium_text_boost_keeps_the_tone_of_gray_and_colored_letters(self):
+        for name, ink, y in (("rules", (255, 240, 226), 660), ("collector line", (128, 128, 128), 985)):
+            card = Image.new("RGB", (745, 1040), "black")
+            ImageDraw.Draw(card).text((60, y), "Whenever a creature enters, draw a card", font=ImageFont.load_default(18), fill=ink)
+            boosted = np.asarray(boost_light_text(card, "medium-v1"))[2 * y:2 * y + 48, 120:700]
+            plain = np.asarray(card.resize((1490, 2080), Image.Resampling.LANCZOS))
+            with self.subTest(name=name):
+                brightest = boosted[boosted.min(axis=2) > ink[2] - 25]
+                self.assertGreater(len(brightest), 200)
+                self.assertLessEqual(np.abs(np.median(brightest, axis=0) - ink).max(), 6)
+                self.assertLessEqual(boosted.max(), plain.max())
 
     def test_text_boost_strengthens_gray_collector_lines_only_in_a_black_border(self):
         for paper, ink, changes in (("black", "#808080", True), ("#4a3a5c", "#a0a0a0", False)):

@@ -10,9 +10,9 @@ results are linked below rather than repeated as work to do.
 - Older native Archidekt trackers can lack a source-tracking status record. **Check for updates** reports a card-specific refresh failure, but a background failure on one of these trackers is visible only when the owner checks manually. Extend the saved status to those older trackers.
 - Update the external ManaSync verification harness to use CLC’s one-original ownership contract. The old full harness still calls the retired `withShortages` helper. Scoped HTTP verification of the current contract is recorded in [CURRENT_WORK](CURRENT_WORK.md).
 
-## Small white text — open after the v2.80.1 review
+## Small white text — open after the v2.82.0 change
 
-- Cards are marked **Thin white text** from their stroke width alone. Only Kratos, Stoic Father (SLD 2213) has been seen printing badly. Adjust the cut-off in `src/lib/thinWhiteText.js` if a printed comparison shows that it marks too many or too few cards.
+- Cards are marked **Thin white text** from their stroke width alone. Only Kratos, Stoic Father (SLD 2213) has been reported as printing badly. Adjust the cut-off in `src/lib/thinWhiteText.js` if a printed comparison shows that it marks too many or too few cards.
 
 None of these is known to be visible at reading distance except where noted. Decide after a paper comparison.
 
